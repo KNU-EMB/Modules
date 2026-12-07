@@ -2,6 +2,8 @@
 set -euo pipefail
 RASBERRY_PI_IP="192.168.200.100"
 
+source ~/linux/envsetup
+
 make -C ~/term_project/driver/button
 make -C ~/term_project/test/button
 

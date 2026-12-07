@@ -1,6 +1,6 @@
 CC = $(CROSS_COMPILE)gcc
 LD = $(CROSS_COMPILE)ld
-KDIR = /home/sysop/linux
+KDIR = /home/${shell whoami}/linux
 PWD = $(CURDIR)
 
 obj-m = button.o
