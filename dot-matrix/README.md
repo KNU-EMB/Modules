@@ -37,9 +37,19 @@ write는 화면 버퍼만 바꾸고 실제로 그리는 일은 타이머가 계�
 | `write` 24바이트 | [IN, OUT1, OUT2] 순서로 각각 다른 그림 |
 | `ioctl(ELEV_DOT_CLEAR)` | 전부 끄기 |
 | `ioctl(ELEV_DOT_FILL)` | 전부 켜기 (점 불량 확인) |
-| 모듈 인자 `nmat` | 체인에 달린 매트릭스 수 1~3, 기본 3 |
 
-한 바이트가 한 행(위에서 아래)이고 bit7이 왼쪽 점입니다. 매트릭스를 하나만 꽂아도 마지막에 보낸 16비트가 U4와 U5에 남기 때문에 `nmat`을 바꾸지 않아도 동작합니다. 그 밖의 길이로 write하면 `-EINVAL`, 모르는 ioctl은 `-ENOTTY`를 돌려줍니다.
+한 바이트가 한 행(위에서 아래)이고 bit7이 왼쪽 점입니다. 매트릭스를 하나만 꽂아도 마지막에 보낸 16비트가 U4와 U5에 남기 때문에 그대로 동작합니다. 8바이트나 24바이트가 아닌 write는 `-EINVAL`을 돌려주고, 모르는 ioctl은 수업 코드처럼 아무것도 바꾸지 않고 0을 돌려줍니다.
+
+## 수업 7segment.c와의 관계
+
+10주차 수업의 `7segment.c`를 확장해서 만들었습니다. 장치 등록과 열기, 닫기, ioremap과 GPFSEL 설정, 595로 한 비트씩 미는 반복문, init과 exit 순서, 주석은 수업 코드 그대로입니다. 매트릭스 때문에 바뀐 곳은 네 군데입니다.
+
+| 바뀐 곳 | 이유 |
+|---|---|
+| hrtimer가 1ms마다 한 행씩 그림 | 매트릭스는 한 번에 한 행만 켤 수 있어서 계속 다시 그려야 함 |
+| 화면 버퍼 `fb`와 spinlock | write와 타이머가 같은 그림을 쓰고 읽음 |
+| ST_CP 세 줄을 반복문 밖으로 (48비트를 다 민 뒤 한 번) | 비트마다 래치하면 밀리는 도중의 상태가 보여서 고스트가 생김 |
+| write 길이 검사 (8 또는 24바이트) | 받은 길이만큼 24바이트 버퍼에 복사하므로 |
 
 통합 앱에서는 `elev_dot.h`를 include해서 같은 ioctl 번호를 씁니다.
 
@@ -57,11 +67,11 @@ ioctl(fd, ELEV_DOT_CLEAR, NULL);
 직접 빌드한 커널로 부팅한 상태에서 Pi에서 빌드합니다.
 
 ```sh
-scp -r Dot-Matrix a202402021:~/
+scp -r dot-matrix a202402021:~/
 ssh a202402021
-cd ~/Dot-Matrix/driver && make && cp elev_dot.ko ~
-cd ~/Dot-Matrix/test && make && cp dottest ~
-cp ~/Dot-Matrix/scripts/elev_dot_check.sh ~
+cd ~/dot-matrix/driver && make && cp elev_dot.ko ~
+cd ~/dot-matrix/test && make && cp dottest ~
+cp ~/dot-matrix/scripts/elev_dot_check.sh ~
 sudo bash ~/elev_dot_check.sh
 ```
 
@@ -90,7 +100,7 @@ sudo rmmod elev_dot
 bash sim/run_sim.sh
 ```
 
-`elev_dot.c`에서 시프트, 래치, 행 그리기, write, ioctl 함수를 그대로 잘라 와서 GPSET0와 GPCLR0 쓰기를 핀 레벨로 바꾸고, 74HC595 여섯 개와 788BS를 흉내 낸 모델에 돌립니다. 매트릭스 1~3개에 무작위 그림 50장씩 넣었을 때 tick마다 정확히 한 행만 켜지는지, 8 tick을 합치면 원래 그림과 같은지, 종료 뒤 모두 꺼지는지, write 길이와 ioctl 처리가 맞는지 검사합니다. 일부러 틀린 코드(좌우 반전, 행과 열 순서 바꿈, 체인 순서 뒤집기, 행 극성 반전)는 모두 실패로 잡힙니다.
+`elev_dot.c`에서 시프트, 행 그리기, 끄기, write, ioctl 함수를 그대로 잘라 와서 GPSET0와 GPCLR0 쓰기를 핀 레벨로 바꾸고, 74HC595 여섯 개와 788BS를 흉내 낸 모델에 돌립니다. 매트릭스 3개에 무작위 그림 150장을 넣었을 때 tick마다 정확히 한 행만 켜지는지, 8 tick을 합치면 원래 그림과 같은지, 종료 뒤 모두 꺼지는지, write 길이와 ioctl 처리가 맞는지 검사합니다. `udelay`를 가상 시간으로 세어 밀리는 도중에 켜지면 안 되는 점이 켜지는지(고스트)도 봅니다. 일부러 틀린 코드(좌우 반전, 행과 열 순서 바꿈, 체인 순서 뒤집기, 행 극성 반전, 수업처럼 비트마다 래치)는 모두 실패로 잡힙니다. 비트마다 래치하면 ▲에서 켜지면 안 되는 점 40개가 진짜 점 밝기의 최대 약 21%로 켜집니다.
 
 ## 현재 상태
 
