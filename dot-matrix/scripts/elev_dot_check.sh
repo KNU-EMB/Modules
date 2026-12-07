@@ -13,7 +13,7 @@ pinctrl get 23-25
 
 echo; echo "== 1. insmod elev_dot.ko"
 insmod elev_dot.ko && echo "OK"
-echo; echo "== 2. dmesg (major 번호 + 'Device created on /dev/elev_dot (nmat=3)' 기대)"
+echo; echo "== 2. dmesg (major 번호 + 'Device created on /dev/elev_dot' 기대)"
 dmesg | tail -n 3
 echo; echo "== 3. /dev/elev_dot"
 ls -l /dev/elev_dot
@@ -38,7 +38,7 @@ echo "-- up (2초): ▲"; ./dottest up; echo "exit=$?"; sleep 2
 echo "-- down (2초): ▼"; ./dottest down; echo "exit=$?"; sleep 2
 echo "-- scrollup 3: ▲가 위로 흐름"; ./dottest scrollup 3; echo "exit=$?"
 echo "-- open / close: 문짝이 양옆으로 열렸다 닫힘"; ./dottest open; sleep 1; ./dottest close; echo "exit=$?"
-echo "-- multi: 24바이트 write (nmat=3), 1개만 연결했으면 IN 자리에 ▲"; ./dottest multi; echo "exit=$?"; sleep 2
+echo "-- multi: 24바이트 write, 1개만 연결했으면 IN 자리에 ▲"; ./dottest multi; echo "exit=$?"; sleep 2
 echo "-- clear"; ./dottest clear; echo "exit=$?"
 echo "-- 잘못된 명령 (usage + exit=1 기대)"; ./dottest bogus; echo "exit=$?"
 

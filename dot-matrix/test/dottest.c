@@ -1,8 +1,3 @@
-/*
- * dottest.c - elev_dot 드라이버 단독 시연 (2차 면담)
- * 실행: sudo ./dottest <명령>   (명령 목록은 인자 없이 실행하면 나옴)
- * 한 바이트 = 한 행 (위 -> 아래), bit7 = 왼쪽 점
- */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,29 +8,18 @@
 
 #include "elev_dot.h"
 
-#define FRAME_MS  120   /* 스크롤 한 칸 시간 */
+#define FRAME_MS  120
 
 static const uint8_t PIC_UP[8] = {
-    0x18,   /* ...##... */
-    0x3C,   /* ..####.. */
-    0x7E,   /* .######. */
-    0xDB,   /* ##.##.## */
-    0x18,   /* ...##... */
-    0x18,   /* ...##... */
-    0x18,   /* ...##... */
-    0x00,   /* ........ */
+    0x18, 0x3C, 0x7E, 0xDB, 0x18, 0x18, 0x18, 0x00,
 };
 
 static const uint8_t PIC_DOWN[8] = {
     0x00, 0x18, 0x18, 0x18, 0xDB, 0x7E, 0x3C, 0x18,
 };
 
-/* 문: 맨 윗줄은 문틀, 아래 7줄은 양쪽 문짝 (닫힘 -> 열림 순서) */
 static const uint8_t DOOR_PANEL[4] = {
-    0xFF,   /* ######## 닫힘 */
-    0xE7,   /* ###..### */
-    0xC3,   /* ##....## */
-    0x81,   /* #......# 열림 */
+    0xFF, 0xE7, 0xC3, 0x81,
 };
 
 static int fd;
@@ -63,7 +47,6 @@ static void door_frame(int k, uint8_t frame[8])
         frame[r] = DOOR_PANEL[k];
 }
 
-/* 화살표를 위(up=1) 또는 아래(up=0)로 흘려보냄 */
 static void scroll(const uint8_t pic[8], int up, int ms_total)
 {
     uint8_t frame[8];
@@ -78,7 +61,6 @@ static void scroll(const uint8_t pic[8], int up, int ms_total)
     }
 }
 
-/* opening=1: 닫힘 -> 열림, opening=0: 열림 -> 닫힘 */
 static void door(int opening)
 {
     uint8_t frame[8];
@@ -92,7 +74,6 @@ static void door(int opening)
     }
 }
 
-/* 점 하나씩 R1C1 -> R1C8 -> ... -> R8C8. 왼쪽 위에서 오른쪽으로 가면 핀맵과 방향이 맞음 */
 static void scan(void)
 {
     uint8_t frame[8];
@@ -112,7 +93,6 @@ static void scan(void)
     ioctl(fd, ELEV_DOT_CLEAR, NULL);
 }
 
-/* 매트릭스 3개에 다른 그림 (IN ▲, OUT1 문 열림, OUT2 ▼). 24바이트 write, nmat=3일 때만 성공 */
 static void multi(void)
 {
     uint8_t buf[ELEV_DOT_MAX * ELEV_DOT_ROWS];
@@ -121,7 +101,7 @@ static void multi(void)
     door_frame(3, buf + 8);
     memcpy(buf + 16, PIC_DOWN, 8);
     if (write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf))
-        perror("write 24 bytes (nmat=3 필요)");
+        perror("write 24 bytes");
 }
 
 static void print_usage(const char *prog)
@@ -132,7 +112,7 @@ static void print_usage(const char *prog)
     printf("  open | close            문 열림 / 닫힘 애니메이션\n");
     printf("  scan                    점 하나씩 켜기 (핀맵 확인)\n");
     printf("  all | clear             ioctl 전체 켜기 / 끄기\n");
-    printf("  multi                   매트릭스 3개에 다른 그림 (nmat=3)\n");
+    printf("  multi                   매트릭스 3개에 다른 그림\n");
     printf("  demo                    상승 -> 도착 문 열림 -> 닫힘 -> 하강 -> 끄기\n");
 }
 
@@ -195,6 +175,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    close(fd);   /* 닫아도 그림은 드라이버가 계속 그림 */
+    close(fd);
     return 0;
 }

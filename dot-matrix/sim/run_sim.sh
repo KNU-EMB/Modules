@@ -5,10 +5,10 @@ set -e
 D=$(cd "$(dirname "$0")" && pwd)
 SRC=${1:-$D/../driver/elev_dot.c}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/elev_dot_sim.XXXXXX")
-awk '/^#define PIN_DS/,/^#define COL_OFF/' "$SRC" > "$OUT/extracted.inc"
-for f in dot_shift_byte dot_latch dot_show_row dot_blank dot_write dot_ioctl; do
+awk '/^#define ROW_PERIOD_NS/,/^#define COL_BYTE/' "$SRC" > "$OUT/extracted.inc"
+for f in dot_shift_byte dot_show_row dot_blank dot_write dot_ioctl; do
   n0=$(wc -l < "$OUT/extracted.inc")
-  awk -v f="$f" '$0 ~ "^static [a-z_ ]+[ *]"f"\\(" {p=1} p {print} p && /^}/ {p=0; print ""}' "$SRC" >> "$OUT/extracted.inc"
+  awk -v f="$f" '$0 ~ "^static [a-z_ ]+[ *]"f"\\(" && $0 !~ /;$/ {p=1} p {print} p && /^}/ {p=0; print ""}' "$SRC" >> "$OUT/extracted.inc"
   [ "$(wc -l < "$OUT/extracted.inc")" -gt "$n0" ] || { echo "함수 $f 를 못 찾음"; exit 2; }
 done
 clang++ -std=c++17 -Wall -Wno-unused-parameter -Wno-unused-variable \
