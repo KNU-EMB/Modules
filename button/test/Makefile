@@ -1,15 +1,15 @@
-CC = $(CROSS_COMPILE)gcc
-CFLAGS ?= -Wall -Wextra -O2
-LDFLAGS ?= -static
+CC := $(CROSS_COMPILE)gcc
 
-.PHONY: all clean
+CFLAGS =
+LDFLAGS = -static
+
 all: button
 
 button: button.o
-	$(CC) $(LDFLAGS) -o $@ $^
+	$(CC) $(LDFLAGS) -o button button.o
 
 button.o: button.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CDFLAGS) -o button.o -c button.c
 
 clean:
 	rm -f button.o button
