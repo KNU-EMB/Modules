@@ -1,4 +1,5 @@
 
+#include <linux/atomic.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -6,6 +7,8 @@
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/io.h>
+#include <linux/of.h>
+#include <linux/version.h>
 
 #define DEVICE_NAME "buzzer"
 #define GPIO_BASE_ADDR 0xFE200000
@@ -14,6 +17,7 @@
 static int major;
 static struct class *cls;
 static struct device *dev;
+static atomic_t already_open = ATOMIC_INIT(0);
 
 static void __iomem *gpfsel2;
 static void __iomem *gpset0;
@@ -23,6 +27,9 @@ static void __iomem *gpclr0;
 static int buzzer_open(struct inode *inode,
                        struct file *file)
 {
+    if (atomic_cmpxchg(&already_open, 0, 1))
+        return -EBUSY;
+
     pr_info("Buzzer Opened\n");
     return 0;
 }
@@ -32,6 +39,9 @@ static int buzzer_release(struct inode *inode,
                           struct file *file)
 {
     writel(1 << BUZZER_PIN, gpclr0);
+    /* Complete OFF at the peripheral before another opener can take over. */
+    readl(gpfsel2);
+    atomic_set(&already_open, 0);
 
     pr_info("Buzzer Closed\n");
     return 0;
@@ -78,6 +88,9 @@ static int __init buzzer_init(void)
     uint32_t value;
     int ret;
 
+    if (!of_machine_is_compatible("brcm,bcm2711"))
+        return -ENODEV;
+
     /* GPIO 주소 매핑 */
     gpfsel2 = ioremap(GPIO_BASE_ADDR + 0x08, 4);
     gpset0 = ioremap(GPIO_BASE_ADDR + 0x1C, 4);
@@ -105,7 +118,11 @@ static int __init buzzer_init(void)
         goto err_map;
     }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     cls = class_create(DEVICE_NAME);
+#else
+    cls = class_create(THIS_MODULE, DEVICE_NAME);
+#endif
 
     if(IS_ERR(cls)){
         ret = PTR_ERR(cls);
@@ -159,3 +176,5 @@ module_init(buzzer_init);
 module_exit(buzzer_exit);
 
 MODULE_LICENSE("GPL");
+
+MODULE_DESCRIPTION("GPIO22 active buzzer for the two-floor elevator");
