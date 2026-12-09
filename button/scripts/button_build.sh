@@ -1,11 +1,10 @@
 #!/bin/bash
 set -euo pipefail
-RASBERRY_PI_IP="192.168.200.100"
+RASPBERRY_PI_IP="${RASPBERRY_PI_IP:-192.168.200.100}"
+PROJECT_ROOT="${PROJECT_ROOT:-$HOME/term_project}"
 
 source ~/linux/envsetup
 
-make -C ~/term_project/driver/button
-make -C ~/term_project/test/button
+make -C "$PROJECT_ROOT/driver/button" KDIR="${KDIR:-$HOME/linux}"
 
-scp ~/term_project/driver/button/button.ko pi@$RASBERRY_PI_IP:/home/pi/driver/button.ko
-scp ~/term_project/test/button/button pi@$RASBERRY_PI_IP:/home/pi/test/button
+scp "$PROJECT_ROOT/driver/button/button.ko" "pi@$RASPBERRY_PI_IP:/home/pi/driver/button.ko"
