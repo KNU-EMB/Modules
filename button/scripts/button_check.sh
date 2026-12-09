@@ -1,14 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
-sudo insmod /home/pi/button.ko test_mode=1
+sudo insmod /home/pi/driver/button.ko
+trap 'sudo rmmod button' EXIT
 
-lsmod | grep button
+lsmod | grep -w 'button'
 
 ls -l /dev/button
 
 sudo dmesg | tail -n 10
 
-cat /sys/module/button/parameters/test_mode
-
-sudo ./button
+for i in {1..6}; do
+    sudo dd if=/dev/button bs=1 count=1 status=none | od -An -tu1
+done

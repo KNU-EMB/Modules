@@ -12,10 +12,10 @@
 #include <asm/io.h>
 
 #include <linux/of.h>
-#include <linux/of_address.h>
-#include <linux/of_irq.h>
 
-#include <linux/interrupt.h>
+#include <linux/jiffies.h>
+#include <linux/workqueue.h>
+#include <linux/version.h>
 #include <linux/semaphore.h>
 #include <linux/kfifo.h>
 #include <linux/spinlock.h>
@@ -37,22 +37,22 @@ static int major;
 static struct device *dev;
 static struct class *cls;
 
-#define GPIO_INTC_NAME "brcm,bcm2711-gpio" /* For RPI 4B */
+#define SAMPLE_MS 5
+#define DEBOUNCE_MS 30
 
-static volatile uint32_t *gpio_base;
-static volatile uint32_t *gpsel0;
-static volatile uint32_t *gpsel1;
-static volatile uint32_t *gpsel2;
-static volatile uint32_t *gpfen0;
-static volatile uint32_t *gpeds0;
-static volatile uint32_t *gppuppdn0;
-static volatile uint32_t *gppuppdn1;
+static void __iomem *gpio_base;
+static void __iomem *gpsel0;
+static void __iomem *gpsel1;
+static void __iomem *gpsel2;
+static void __iomem *gplev0;
+static void __iomem *gppuppdn0;
+static void __iomem *gppuppdn1;
 
-static int gpio_virq = -1;
+static struct delayed_work sample_work;
 
 static bool test_mode;
 module_param(test_mode, bool, 0444);
-MODULE_PARM_DESC(test_mode, "Enable virtual button input without GPIO or IRQ");
+MODULE_PARM_DESC(test_mode, "Enable virtual button input without GPIO access");
 
 static struct semaphore my_semaphore;
 static DEFINE_KFIFO(button_fifo, unsigned char, 32);
@@ -138,81 +138,56 @@ static ssize_t button_write(struct file *filep, const char __user *buff, size_t 
     return 1;
 }
 
-static irqreturn_t button_irq_handler(int irq, void *dev) {
-    uint32_t status = *gpeds0 & BUTTON_MASK;
+/* Stable HIGH is released; each button debounces independently. */
+struct button_state {
+    bool sample_high;
+    bool stable_high;
+    unsigned long changed_at;
+};
+static const unsigned int button_pins[] = { 5, 6, 12, 16, 13, 26 };
+static struct button_state button_states[] = {
+    { true, true, 0 }, { true, true, 0 }, { true, true, 0 },
+    { true, true, 0 }, { true, true, 0 }, { true, true, 0 },
+};
 
-    if (!status)
-        return IRQ_NONE;
+static void button_sample(uint32_t levels, unsigned long now)
+{
+    unsigned int i;
 
-    *gpeds0 = status;
+    for (i = 0; i < ARRAY_SIZE(button_pins); i++) {
+        struct button_state *state = &button_states[i];
+        bool high = !!(levels & BIT(button_pins[i]));
 
-    if (status & (1U << 5))
-        button_event(BUTTON_IN_FLOOR_1);
-    if (status & (1U << 6))
-        button_event(BUTTON_IN_FLOOR_2);
-    if (status & (1U << 12))
-        button_event(BUTTON_IN_OPEN);
-    if (status & (1U << 16))
-        button_event(BUTTON_IN_CLOSE);
-    if (status & (1U << 13))
-        button_event(BUTTON_OUT1_UP);
-    if (status & (1U << 26))
-        button_event(BUTTON_OUT2_DOWN);
-
-    return IRQ_HANDLED;
+        if (high != state->sample_high) {
+            state->sample_high = high;
+            state->changed_at = now;
+        }
+        if (high == state->stable_high ||
+            time_before(now, state->changed_at + msecs_to_jiffies(DEBOUNCE_MS)))
+            continue;
+        state->stable_high = high;
+        if (!high)
+            button_event(i + 1);
+    }
 }
 
-static int register_handler(irqreturn_t (*handler)(int, void *), char *handler_name) {
-    int ret, virq;
-    struct device_node *intc_node;
-
-    intc_node = of_find_compatible_node(NULL, NULL, GPIO_INTC_NAME);
-    if (!intc_node) {
-        pr_err("Failed to find %s node.\n", GPIO_INTC_NAME);
-        return -ENODEV;
-    }
-
-    virq = of_irq_get(intc_node, 0);
-    of_node_put(intc_node);
-
-    if (virq <= 0) {
-        pr_err("Failed to map virq for GPIO bank 0\n");
-        return virq < 0 ? virq : -ENODEV;
-    }
-
-    pr_info("GPIO Bank 0 virq mapped to: %d\n", virq);
-
-    ret = request_irq(virq, handler, IRQF_NO_AUTOEN, handler_name, dev);
-    if (ret) {
-        pr_err("Error %d register virq %d\n", ret, virq);
-        return ret;
-    }
-
-    return virq;
+static void button_sample_work(struct work_struct *work)
+{
+    button_sample(readl(gplev0), jiffies);
+    schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
 }
 
-static void button_gpio_init(void) {
-    *gpfen0 &= ~BUTTON_MASK;
-
-    /* GPIO5, GPIO6 */
-    *gpsel0 &= ~((0x7U << 15) | (0x7U << 18));
-
-    /* GPIO12, GPIO13, GPIO16 */
-    *gpsel1 &= ~((0x7U << 6) | (0x7U << 9) | (0x7U << 18));
-
-    /* GPIO26 */
-    *gpsel2 &= ~(0x7U << 18);
-
-    /* GPIO5, GPIO6, GPIO12, GPIO13 pull-up */
-    *gppuppdn0 &= ~((3U << 10) | (3U << 12) | (3U << 24) | (3U << 26));
-    *gppuppdn0 |= (1U << 10) | (1U << 12) | (1U << 24) | (1U << 26);
-
-    /* GPIO16, GPIO26 pull-up */
-    *gppuppdn1 &= ~((3U << 0) | (3U << 20));
-    *gppuppdn1 |= (1U << 0) | (1U << 20);
-
-    *gpeds0 = BUTTON_MASK;
-    *gpfen0 |= BUTTON_MASK;
+static void button_gpio_init(void)
+{
+    /* Direct MMIO polling leaves the kernel GPIO IRQ controller untouched. */
+    writel(readl(gpsel0) & ~((7U << 15) | (7U << 18)), gpsel0);
+    writel(readl(gpsel1) & ~((7U << 6) | (7U << 9) | (7U << 18)), gpsel1);
+    writel(readl(gpsel2) & ~(7U << 18), gpsel2);
+    writel((readl(gppuppdn0) & ~((3U << 10) | (3U << 12) |
+           (3U << 24) | (3U << 26))) |
+           (1U << 10) | (1U << 12) | (1U << 24) | (1U << 26), gppuppdn0);
+    writel((readl(gppuppdn1) & ~((3U << 0) | (3U << 20))) |
+           (1U << 0) | (1U << 20), gppuppdn1);
 }
 
 static int __init button_init(void) {
@@ -223,17 +198,37 @@ static int __init button_init(void) {
         return -ENODEV;
     }
 
+    if (!test_mode) {
+        /* GPIO address mapping */
+        gpio_base = ioremap(GPIO_BASE_ADDR, 0x100);
+        if (!gpio_base) {
+            return -ENOMEM;
+        }
+
+        gpsel0 = gpio_base + 0x00;
+        gpsel1 = gpio_base + 0x04;
+        gpsel2 = gpio_base + 0x08;
+        gplev0 = gpio_base + 0x34;
+        gppuppdn0 = gpio_base + 0xE4;
+        gppuppdn1 = gpio_base + 0xE8;
+    }
+
     sema_init(&my_semaphore, 0);
 
     major = register_chrdev(0, DEVICE_NAME, &button_fops);
     if (major < 0) {
         pr_info("Registering button device failed with %d\n", major);
-        return major;
+        ret = major;
+        goto err_map;
     }
 
     pr_info("This device was assigned major number %d\n", major);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     cls = class_create(DEVICE_NAME);
+#else
+    cls = class_create(THIS_MODULE, DEVICE_NAME);
+#endif
     if (IS_ERR(cls)) {
         ret = PTR_ERR(cls);
         goto err_chrdev;
@@ -248,60 +243,32 @@ static int __init button_init(void) {
     pr_info("Device created on /dev/%s\n", DEVICE_NAME);
 
     if (test_mode) {
-        pr_info("Button test mode enabled. GPIO and IRQ skipped.\n");
+        pr_info("Button test mode enabled. GPIO polling skipped.\n");
         return 0;
     }
 
-    /* GPIO address mapping */
-    gpio_base = (volatile uint32_t *)ioremap(GPIO_BASE_ADDR, 0x100);
-    if (!gpio_base) {
-        ret = -ENOMEM;
-        goto err_device;
-    }
-
-    gpsel0 = gpio_base + 0x00 / 4;
-    gpsel1 = gpio_base + 0x04 / 4;
-    gpsel2 = gpio_base + 0x08 / 4;
-    gpfen0 = gpio_base + 0x58 / 4;
-    gpeds0 = gpio_base + 0x40 / 4;
-    gppuppdn0 = gpio_base + 0xE4 / 4;
-    gppuppdn1 = gpio_base + 0xE8 / 4;
-
-    gpio_virq = register_handler(button_irq_handler, "button_irq");
-    if (gpio_virq < 0) {
-        pr_err("Module cannot be initialized\n");
-        ret = gpio_virq;
-        goto err_gpio;
-    }
-
     button_gpio_init();
-    enable_irq(gpio_virq);
+    INIT_DELAYED_WORK(&sample_work, button_sample_work);
+    schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
 
-    pr_info("Button normal mode enabled.\n");
+    pr_info("Button polling enabled: sample %d ms, debounce %d ms.\n",
+            SAMPLE_MS, DEBOUNCE_MS);
     return 0;
 
-err_gpio:
-    iounmap((void *)gpio_base);
-err_device:
-    device_destroy(cls, MKDEV(major, 0));
 err_class:
     class_destroy(cls);
 err_chrdev:
     unregister_chrdev(major, DEVICE_NAME);
+err_map:
+    if (!test_mode)
+        iounmap(gpio_base);
     return ret;
-}
-
-static void unregister_handler(int virq) {
-    free_irq(virq, dev);
 }
 
 static void __exit button_exit(void) {
     if (!test_mode) {
-        *gpfen0 &= ~BUTTON_MASK;
-        *gpeds0 = BUTTON_MASK;
-
-        unregister_handler(gpio_virq);
-        iounmap((void *)gpio_base);
+        cancel_delayed_work_sync(&sample_work);
+        iounmap(gpio_base);
     }
 
     device_destroy(cls, MKDEV(major, 0));

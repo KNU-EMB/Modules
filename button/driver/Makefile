@@ -1,6 +1,6 @@
 CC = $(CROSS_COMPILE)gcc
 LD = $(CROSS_COMPILE)ld
-KDIR = /home/${shell whoami}/linux
+KDIR ?= /lib/modules/$(shell uname -r)/build
 PWD = $(CURDIR)
 
 obj-m = button.o
