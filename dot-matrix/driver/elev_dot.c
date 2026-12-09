@@ -14,6 +14,7 @@
 #include <linux/kernel.h> /* for sprintf() */
 #include <linux/ktime.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/printk.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -30,7 +31,7 @@
 static int dot_open(struct inode *, struct file *);
 static int dot_release(struct inode *, struct file *);
 static ssize_t dot_write(struct file *, const char __user *, size_t, loff_t *);
-static ssize_t dot_ioctl(struct file *filp, unsigned int, unsigned long);
+static long dot_ioctl(struct file *filp, unsigned int, unsigned long);
 
 #define SUCCESS      0
 #define DEVICE_NAME  "elev_dot"
@@ -52,9 +53,9 @@ static struct class *cls;
 #define GPIO_BASE_ADDR  0xFE200000 /* For RPI 4B */
 
 /* Covers GPIO pin 23,24,25 */
-static volatile uint32_t *gpfsel2;
-static volatile uint32_t *gpset0;
-static volatile uint32_t *gpclr0;
+static void __iomem *gpfsel2;
+static void __iomem *gpset0;
+static void __iomem *gpclr0;
 
 #define ROW_PERIOD_NS  (1000 * 1000)
 #define ROW_BYTE(r)    ((uint8_t)(1 << (r)))
@@ -65,7 +66,8 @@ static DEFINE_SPINLOCK(fb_lock);
 static int cur_row;
 static struct hrtimer dot_timer;
 
-static struct file_operations chardev_fops = {
+static const struct file_operations chardev_fops = {
+    .owner = THIS_MODULE,
     .write = dot_write,
     .unlocked_ioctl = dot_ioctl,
     .open = dot_open,
@@ -77,7 +79,6 @@ static int dot_open(struct inode *inode, struct file *file)
     if (atomic_cmpxchg(&already_open, CDEV_NOT_USED, CDEV_EXCLUSIVE_OPEN))
         return -EBUSY;
 
-    try_module_get(THIS_MODULE);
 
     return SUCCESS;
 }
@@ -86,11 +87,6 @@ static int dot_release(struct inode *inode, struct file *file)
 {
     /* We're now ready for our next caller */
     atomic_set(&already_open, CDEV_NOT_USED);
-
-    /* Decrement the usage count, or else once you opened the file, you will
-     * never get rid of the module.
-     */
-    module_put(THIS_MODULE);
 
     return SUCCESS;
 }
@@ -107,7 +103,7 @@ static ssize_t dot_write(struct file *filp, const char __user *buff,
 
     res = copy_from_user(buf, buff, len);
     if (res > 0) {
-        return -EINVAL;
+        return -EFAULT;
     }
 
     spin_lock_irqsave(&fb_lock, flags);
@@ -126,12 +122,13 @@ static void dot_shift_byte(uint8_t val)
     for (i=0; i<8; i++) {
         // set DH to HIGH/LOW
         gp23val = (0x80 & (val << i)) >> 7;
-        *gpset0 = gp23val << 23;
-        *gpclr0 = (0x1 & !gp23val) << 23;
+        writel(gp23val << 23, gpset0);
+        writel((0x1 & !gp23val) << 23, gpclr0);
+        udelay(1); /* DS setup time before SH_CP */
 
-        *gpset0 = 1 << 24; // set SH_CP to HIGH
+        writel(1 << 24, gpset0); // set SH_CP to HIGH
         udelay(1);
-        *gpclr0 = 1 << 24; // set SH_CP to LOW
+        writel(1 << 24, gpclr0); // set SH_CP to LOW
     }
 }
 
@@ -150,9 +147,9 @@ static void dot_show_row(int r)
         dot_shift_byte(COL_BYTE(line[m]));
         dot_shift_byte(ROW_BYTE(r));
     }
-    *gpset0 = 1 << 25; // set ST_CP to HIGH
+    writel(1 << 25, gpset0); // set ST_CP to HIGH
     udelay(1);
-    *gpclr0 = 1 << 25; // set ST_CP to LOW
+    writel(1 << 25, gpclr0); // set ST_CP to LOW
 }
 
 static void dot_blank(void)
@@ -163,9 +160,9 @@ static void dot_blank(void)
         dot_shift_byte(0xFF);
         dot_shift_byte(0x00);
     }
-    *gpset0 = 1 << 25; // set ST_CP to HIGH
+    writel(1 << 25, gpset0); // set ST_CP to HIGH
     udelay(1);
-    *gpclr0 = 1 << 25; // set ST_CP to LOW
+    writel(1 << 25, gpclr0); // set ST_CP to LOW
 }
 
 static enum hrtimer_restart dot_tick(struct hrtimer *t)
@@ -177,10 +174,13 @@ static enum hrtimer_restart dot_tick(struct hrtimer *t)
     return HRTIMER_RESTART;
 }
 
-static ssize_t dot_ioctl(struct file *filp, unsigned int cmd,
+static long dot_ioctl(struct file *filp, unsigned int cmd,
                          unsigned long data)
 {
     unsigned long flags;
+
+    if (cmd != ELEV_DOT_CLEAR && cmd != ELEV_DOT_FILL)
+        return -ENOTTY;
 
     spin_lock_irqsave(&fb_lock, flags);
     switch (cmd) {
@@ -198,37 +198,22 @@ static ssize_t dot_ioctl(struct file *filp, unsigned int cmd,
 
 static int __init dot_init(void)
 {
-    /* device file creation code (template) */
-    major = register_chrdev(0, DEVICE_NAME, &chardev_fops);
+    struct device *dev;
+    int ret;
 
-    if (major < 0) {
-        pr_alert("Registering char device failed with %d\n", major);
-        return major;
+    if (!of_machine_is_compatible("brcm,bcm2711"))
+        return -ENODEV;
+
+    gpfsel2 = ioremap(GPIO_BASE_ADDR + 0x08, 4);
+    gpset0 = ioremap(GPIO_BASE_ADDR + 0x1C, 4);
+    gpclr0 = ioremap(GPIO_BASE_ADDR + 0x28, 4);
+    if (!gpfsel2 || !gpset0 || !gpclr0) {
+        ret = -ENOMEM;
+        goto err_map;
     }
-
-    pr_info("I was assigned major number %d.\n", major);
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
-    cls = class_create(DEVICE_NAME);
-#else
-    cls = class_create(THIS_MODULE, DEVICE_NAME);
-#endif
-    device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
-
-    pr_info("Device created on /dev/%s\n", DEVICE_NAME);
-
-    /* gpio code */
-    gpfsel2 = (uint32_t*)ioremap(GPIO_BASE_ADDR | 0x08 , 4);
-    gpset0 = (uint32_t*)ioremap(GPIO_BASE_ADDR | 0x1C , 4);
-    gpclr0 = (uint32_t*)ioremap(GPIO_BASE_ADDR | 0x28 , 4);
-
-    /* FSEL23,24,25 set to OUTPUT */
-    *gpfsel2 = (*gpfsel2 & ~(0x7 << 9)) | (1 << 9);
-    *gpfsel2 = (*gpfsel2 & ~(0x7 << 12)) | (1 << 12);
-    *gpfsel2 = (*gpfsel2 & ~(0x7 << 15)) | (1 << 15);
-
-    /* reset output status */
-    *gpclr0 = (1 << 23) | (1 << 24) | (1 << 25);
+    writel(BIT(23) | BIT(24) | BIT(25), gpclr0);
+    writel((readl(gpfsel2) & ~((7U << 9) | (7U << 12) | (7U << 15))) |
+           (1U << 9) | (1U << 12) | (1U << 15), gpfsel2);
     dot_blank();
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
@@ -239,7 +224,41 @@ static int __init dot_init(void)
 #endif
     hrtimer_start(&dot_timer, ns_to_ktime(ROW_PERIOD_NS), HRTIMER_MODE_REL);
 
-    return SUCCESS;
+    /* Hardware and timer are ready before publishing the character device. */
+    major = register_chrdev(0, DEVICE_NAME, &chardev_fops);
+    if (major < 0) {
+        ret = major;
+        goto err_timer;
+    }
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+    cls = class_create(DEVICE_NAME);
+#else
+    cls = class_create(THIS_MODULE, DEVICE_NAME);
+#endif
+    if (IS_ERR(cls)) {
+        ret = PTR_ERR(cls);
+        goto err_chrdev;
+    }
+    dev = device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
+    if (IS_ERR(dev)) {
+        ret = PTR_ERR(dev);
+        goto err_class;
+    }
+    pr_info("Dot matrix ready on /dev/%s\n", DEVICE_NAME);
+    return 0;
+
+err_class:
+    class_destroy(cls);
+err_chrdev:
+    unregister_chrdev(major, DEVICE_NAME);
+err_timer:
+    hrtimer_cancel(&dot_timer);
+    dot_blank();
+err_map:
+    if (gpclr0) iounmap(gpclr0);
+    if (gpset0) iounmap(gpset0);
+    if (gpfsel2) iounmap(gpfsel2);
+    return ret;
 }
 
 static void __exit dot_exit(void)
@@ -264,3 +283,5 @@ module_init(dot_init);
 module_exit(dot_exit);
 
 MODULE_LICENSE("GPL");
+
+MODULE_DESCRIPTION("Three chained 788BS elevator dot-matrix displays");
