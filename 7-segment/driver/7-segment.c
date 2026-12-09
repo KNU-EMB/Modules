@@ -1,199 +1,165 @@
-#include <linux/atomic.h>
-#include <linux/cdev.h>
+/* Three common-cathode displays: GPIO17 -> U1 -> U2 -> U3. */
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/fs.h>
 #include <linux/init.h>
-#include <linux/kernel.h>
+#include <linux/io.h>
 #include <linux/module.h>
-#include <linux/printk.h>
-#include <linux/types.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/uaccess.h>
-//#include <linux/version.h>
+#include <linux/version.h>
 
-#include <asm/uaccess.h>
-#include <asm/errno.h>
-#include <asm/io.h>
+#include "sseg.h"
 
 #define DEVICE_NAME "7segment"
-#define GPIO_BASE_ADDR 0xFE200000 /*For RPI4B*/
+#define GPIO_BASE_ADDR 0xFE200000
+#define DS_PIN 17
+#define SH_PIN 27
+#define ST_PIN 18
+#define SSEG_COUNT 3
 
-/* Device drvier function Prototypes */
-static int sseg_open(struct inode *, struct file *);
-static int sseg_release(struct inode *, struct file *);
-static ssize_t sseg_write(struct file *, const char __user *, size_t, loff_t *);
-static ssize_t sseg_ioctl(struct file*, unsigned int, unsigned long);
-
-/* Device Info*/
 static int major;
 static struct class *cls;
+static void __iomem *gpfsel1;
+static void __iomem *gpfsel2;
+static void __iomem *gpset0;
+static void __iomem *gpclr0;
+static DEFINE_MUTEX(sseg_lock);
 
-/* Covers GPIO pin 17(DS), 18(ST), 27(SH)*/
-static volatile uint32_t *gpfsell;
-static volatile uint32_t *gpfsel2;
-static volatile uint32_t *gpset0;
-static volatile uint32_t *gpclr0; //volatile 컴퓨터가 스스로 최적화 하는거 방지
+static void sseg_shift_byte(uint8_t value)
+{
+    int bit;
 
-static struct file_operations sseg_fops = {
-    .open = sseg_open,
-    .release = sseg_release,
+    for (bit = 7; bit >= 0; bit--) {
+        writel(BIT(DS_PIN), (value & BIT(bit)) ? gpset0 : gpclr0);
+        udelay(1);
+        writel(BIT(SH_PIN), gpset0);
+        udelay(1);
+        writel(BIT(SH_PIN), gpclr0);
+    }
+}
+
+/* Serialize the entire chain transaction, including the only latch edge. */
+static void sseg_display(uint8_t pattern)
+{
+    int display;
+
+    mutex_lock(&sseg_lock);
+    for (display = 0; display < SSEG_COUNT; display++)
+        sseg_shift_byte(pattern);
+    writel(BIT(ST_PIN), gpset0);
+    udelay(1);
+    writel(BIT(ST_PIN), gpclr0);
+    mutex_unlock(&sseg_lock);
+}
+
+static ssize_t sseg_write(struct file *file, const char __user *buff,
+                          size_t len, loff_t *off)
+{
+    uint8_t floor;
+
+    if (len != 1)
+        return -EINVAL;
+    if (copy_from_user(&floor, buff, 1))
+        return -EFAULT;
+    if (floor != 1 && floor != 2)
+        return -EINVAL;
+    sseg_display(floor == 1 ? 0x06 : 0x5B);
+    return 1;
+}
+
+static long sseg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+    switch (cmd) {
+    case SSEG_SET_ALL:
+        sseg_display(0xFF);
+        return 0;
+    case SSEG_CLEAR_ALL:
+        sseg_display(0x00);
+        return 0;
+    default:
+        return -ENOTTY;
+    }
+}
+
+static const struct file_operations sseg_fops = {
+    .owner = THIS_MODULE,
     .write = sseg_write,
     .unlocked_ioctl = sseg_ioctl,
 };
 
-#define SSEG_MAGIC 0xBC
-#define SSEG_SET_ALL _IO(SSEG_MAGIC, 0)
-#define SSEG_CLEAR_ALL _IO(SSEG_MAGIC, 1)
-
-
-static int sseg_open(struct inode *inode, struct file *file)
-{
-    pr_info("Device driver %s is Opend.\n", DEVICE_NAME);
-
-    return 0;
-}
-
-static int sseg_release(struct inode *inode, struct file *file)
-{
-    pr_info("Device driver %s is Close.\n", DEVICE_NAME);
-
-    return 0;
-}
-
-//입력 받은 층
-static ssize_t sseg_write(struct file *filep,
-                          const char __user *buff,
-                          size_t len, loff_t *off)
-{
-    int i;
-    uint8_t byteval, segval, gp17val;
-
-    static uint8_t dec_to_seg[] = {
-        0x3F, 0x06, 0x5B, 0x4F, 0x66,
-        0x6D, 0x7D, 0x07, 0x7F, 0x6F
-    };
-
-    if(len != 1)
-        return -EINVAL;
-
-    if(copy_from_user(&byteval, buff, 1))
-        return -EFAULT;
-
-    // 1층과 2층만 허용
-    if(byteval < 1 || byteval > 2)
-        return -EINVAL;
-
-    segval = dec_to_seg[byteval];
-
-    for(i = 0; i < 8; i++){
-
-        // DS데이터 전달
-        gp17val = (0x80 & (segval << i)) >> 7;
-
-        *gpset0 = gp17val << 17;
-        *gpclr0 = (!gp17val) << 17;
-
-        // SH클럭
-        *gpset0 = 1 << 27;
-        udelay(1);
-        *gpclr0 = 1 << 27;
-    }
-
-    // 8비트 전달 완료 후 ST 클럭
-    *gpset0 = 1 << 18;
-    udelay(1);
-    *gpclr0 = 1 << 18;
-
-    return len;
-}
-
-static ssize_t sseg_ioctl(struct file* filp, unsigned int cmd, unsigned long data)
-{
-    int i;
-    uint8_t segval, gp17val;
-    
-    static uint8_t onoff_to_seg[]={0x00, 0xFF};
-
-    switch(cmd){
-        case SSEG_SET_ALL:
-        //모든 7세그먼트 비트 1
-            segval = onoff_to_seg[1];
-            break;
-        case SSEG_CLEAR_ALL:
-        //모든 7세그먼트 비트 0
-            segval = onoff_to_seg[0];
-            break;
-    }
-
-    for(i=0; i<8; i++){
-        //set DS to HIGH/LOW(0 or 1)
-        gp17val = (0x80 & (segval << i)) >> 7; //bit b7 -> bit b0로 이동
-        *gpset0 = gp17val << 17; //DS HIGH
-        *gpclr0 = (0x1 & !gp17val) << 17;//첫번째 비트만 1로 남기고 나머지 0으로 한 다음 엔드 연산
-
-
-        *gpset0 = 1 << 27; //SH HIGH : GPIO 27번 핀 사용
-        udelay(1);
-        *gpclr0 = 1 << 27; //SH LOW
-
-        *gpset0 = 1 << 18; //GPIO 18번 핀 사용
-        udelay(1);
-        *gpclr0 = 1 << 18;
-    }
-
-    return 0;
-}
-
-//캐릭터 디바이스를 커널에 등록하는 함수
 static int __init sseg_init(void)
 {
-    major = register_chrdev(0, DEVICE_NAME, &sseg_fops);
-    if(major<0){
-        pr_info("Registrering led failed with %d\n", major);
-        return major;
+    struct device *dev;
+    int ret;
+
+    if (!of_machine_is_compatible("brcm,bcm2711"))
+        return -ENODEV;
+
+    gpfsel1 = ioremap(GPIO_BASE_ADDR + 0x04, 4);
+    gpfsel2 = ioremap(GPIO_BASE_ADDR + 0x08, 4);
+    gpset0 = ioremap(GPIO_BASE_ADDR + 0x1C, 4);
+    gpclr0 = ioremap(GPIO_BASE_ADDR + 0x28, 4);
+    if (!gpfsel1 || !gpfsel2 || !gpset0 || !gpclr0) {
+        ret = -ENOMEM;
+        goto err_map;
     }
-    pr_info("This device was assigned major number %d\n", major);
+    writel(BIT(DS_PIN) | BIT(SH_PIN) | BIT(ST_PIN), gpclr0);
+    writel((readl(gpfsel1) & ~((7U << 21) | (7U << 24))) |
+           (1U << 21) | (1U << 24), gpfsel1);
+    writel((readl(gpfsel2) & ~(7U << 21)) | (1U << 21), gpfsel2);
+    sseg_display(0x06); /* Initial floor 1, on all three displays. */
 
-    //디바이스 클래스 인스턴스 생성
+    major = register_chrdev(0, DEVICE_NAME, &sseg_fops);
+    if (major < 0) {
+        ret = major;
+        goto err_blank;
+    }
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     cls = class_create(DEVICE_NAME);
-
-    device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
-    
-    pr_info("Device created on /dev/%s \n", DEVICE_NAME);
-
-    /* GPIO address mapping */
-    gpfsell = (uint32_t*)ioremap(GPIO_BASE_ADDR + 0x04, 4);
-    gpfsel2 = (uint32_t*)ioremap(GPIO_BASE_ADDR + 0x08, 4);
-    gpset0 = (uint32_t*)ioremap(GPIO_BASE_ADDR + 0x1C, 4);
-    gpclr0 = (uint32_t*)ioremap(GPIO_BASE_ADDR + 0x28, 4);
-
-    /* FSEL 17,18,27*/
-    *gpfsell = (*gpfsell & ~(0x7 << 21)) | (0x1 <<21);
-    *gpfsell = (*gpfsell & ~(0x7 << 24)) | (0x1 <<24);
-    *gpfsel2 = (*gpfsel2 & ~(0x7 << 21)) | (0x1 <<21);
-
-    /* GPFSELL1 setting FSELL18 bits 26-24 to 001 */
-    //GPFSELL1 의 26-24 비트를 0으로 clear
-    //((GPFSELL value) & ~(0x7 << 24)) | (0x1 << 24)
-    *gpclr0 = (1 << 17) | (1 << 18) | (1 << 27);
+#else
+    cls = class_create(THIS_MODULE, DEVICE_NAME);
+#endif
+    if (IS_ERR(cls)) {
+        ret = PTR_ERR(cls);
+        goto err_chrdev;
+    }
+    dev = device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
+    if (IS_ERR(dev)) {
+        ret = PTR_ERR(dev);
+        goto err_class;
+    }
+    pr_info("7-segment ready: three displays on /dev/%s\n", DEVICE_NAME);
     return 0;
+
+err_class:
+    class_destroy(cls);
+err_chrdev:
+    unregister_chrdev(major, DEVICE_NAME);
+err_blank:
+    sseg_display(0x00);
+err_map:
+    if (gpclr0) iounmap(gpclr0);
+    if (gpset0) iounmap(gpset0);
+    if (gpfsel2) iounmap(gpfsel2);
+    if (gpfsel1) iounmap(gpfsel1);
+    return ret;
 }
 
-//해제는 생성과 반대순서로 작업됨
 static void __exit sseg_exit(void)
 {
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
     unregister_chrdev(major, DEVICE_NAME);
-    //매핑 해제 요청
-    iounmap(gpfsell);
-    iounmap(gpfsel2);
-    iounmap(gpset0);
+    sseg_display(0x00);
     iounmap(gpclr0);
+    iounmap(gpset0);
+    iounmap(gpfsel2);
+    iounmap(gpfsel1);
 }
 
-
-//커널이 새롭게 정의된 init, exit 알 수 있도록 구현
 module_init(sseg_init);
 module_exit(sseg_exit);
-
 MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Three chained 74HC595 elevator floor displays");

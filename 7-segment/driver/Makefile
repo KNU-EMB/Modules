@@ -1,4 +1,5 @@
 obj-m += sseg.o
+sseg-y := 7-segment.o
 
 KDIR = /lib/modules/$(shell uname -r)/build
 
