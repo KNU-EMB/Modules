@@ -114,7 +114,6 @@ static int button_event(unsigned char event) {
     return 0;
 }
 
-/* Inject a virtual button event in test mode only. */
 static ssize_t button_write(struct file *filep, const char __user *buff, size_t len, loff_t *off) {
     unsigned char event;
     int ret;
@@ -138,7 +137,6 @@ static ssize_t button_write(struct file *filep, const char __user *buff, size_t 
     return 1;
 }
 
-/* Stable HIGH is released; each button debounces independently. */
 struct button_state {
     bool sample_high;
     bool stable_high;
@@ -179,7 +177,6 @@ static void button_sample_work(struct work_struct *work)
 
 static void button_gpio_init(void)
 {
-    /* Direct MMIO polling leaves the kernel GPIO IRQ controller untouched. */
     writel(readl(gpsel0) & ~((7U << 15) | (7U << 18)), gpsel0);
     writel(readl(gpsel1) & ~((7U << 6) | (7U << 9) | (7U << 18)), gpsel1);
     writel(readl(gpsel2) & ~(7U << 18), gpsel2);
@@ -199,7 +196,6 @@ static int __init button_init(void) {
     }
 
     if (!test_mode) {
-        /* GPIO address mapping */
         gpio_base = ioremap(GPIO_BASE_ADDR, 0x100);
         if (!gpio_base) {
             return -ENOMEM;
