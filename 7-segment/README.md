@@ -19,13 +19,13 @@ Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 7-Segment 드라이버입니다
 
 ## 인터페이스
 
-장치 경로는 `/dev/7segment`입니다.
+장치 경로는 `/dev/7-segment`입니다.
 
 `write(fd, &floor, 1)`에 바이너리 정수 1 또는 2를 전달합니다. ASCII `echo 1`은 사용할 수 없습니다.
 
-`driver/sseg.h`의 `SSEG_SET_ALL`과 `SSEG_CLEAR_ALL`로 전체를 켜거나 끕니다. 잘못된 길이·층은 `EINVAL`, 알 수 없는 ioctl은 `ENOTTY`, 사용자 메모리 오류는 `EFAULT`입니다.
+`driver/7-segment.c`의 `SSEG_SET_ALL`과 `SSEG_CLEAR_ALL`로 전체를 켜거나 끕니다. 잘못된 길이·층은 `EINVAL`, 알 수 없는 ioctl은 `ENOTTY`, 사용자 메모리 오류는 `EFAULT`입니다.
 
-소스 파일은 `7-segment.c`, 빌드 결과와 모듈 이름은 `sseg.ko`와 `sseg`입니다.
+소스 파일은 `7-segment.c`, 빌드 결과는 `7-segment.ko`입니다. 커널 내부 모듈 이름은 하이픈이 밑줄로 변환된 `7_segment`이므로 `lsmod`와 `rmmod`에서는 이 이름을 사용합니다.
 
 ## 빌드 및 확인
 
@@ -35,7 +35,7 @@ Button 예제와 같은 분리형 작업 경로를 사용합니다.
 
 - 빌드 환경: `~/linux/envsetup`
 - 드라이버: `~/term_project/driver/7-segment`
-- Pi 전송 위치: `/home/pi/driver/sseg.ko`
+- Pi 전송 위치: `/home/pi/driver/7-segment.ko`
 - 기본 Pi 주소: `192.168.200.100`, 사용자: `pi`
 
 저장소의 `driver/` 내용을 위 드라이버 디렉터리에 준비하고 Pi에 `/home/pi/driver` 디렉터리를 먼저 만들어 둡니다. 실행 중인 Pi 커널과 일치하는 빌드 트리를 사용합니다.
@@ -55,7 +55,7 @@ bash /home/pi/7-segment_check.sh
 ```
 
 `KDIR` 환경 변수로 커널 빌드 경로를 지정할 수 있으며 기본값은 `~/linux`입니다.
-Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver`를 실행한 뒤 생성된 `sseg.ko`를 `/home/pi/driver/`로 복사합니다.
+Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver`를 실행한 뒤 생성된 `7-segment.ko`를 `/home/pi/driver/`로 복사합니다.
 
 check 스크립트는 모듈 적재, `lsmod`, 장치 파일, 커널 로그 확인 후 직접 입출력을 수행합니다. 종료 시 모듈을 제거합니다. 이미 적재된 모듈은 자동으로 제거하지 않고 `insmod` 단계에서 중단합니다.
 

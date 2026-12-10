@@ -1,4 +1,3 @@
-/* Three common-cathode displays: GPIO17 -> U1 -> U2 -> U3. */
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
@@ -10,9 +9,13 @@
 #include <linux/uaccess.h>
 #include <linux/version.h>
 
-#include "sseg.h"
+#include <linux/ioctl.h>
 
-#define DEVICE_NAME "7segment"
+#define SSEG_MAGIC 0xBC
+#define SSEG_SET_ALL _IO(SSEG_MAGIC, 0)
+#define SSEG_CLEAR_ALL _IO(SSEG_MAGIC, 1)
+
+#define DEVICE_NAME "7-segment"
 #define GPIO_BASE_ADDR 0xFE200000
 #define DS_PIN 17
 #define SH_PIN 27
@@ -40,7 +43,6 @@ static void sseg_shift_byte(uint8_t value)
     }
 }
 
-/* Serialize the entire chain transaction, including the only latch edge. */
 static void sseg_display(uint8_t pattern)
 {
     int display;
@@ -109,7 +111,7 @@ static int __init sseg_init(void)
     writel((readl(gpfsel1) & ~((7U << 21) | (7U << 24))) |
            (1U << 21) | (1U << 24), gpfsel1);
     writel((readl(gpfsel2) & ~(7U << 21)) | (1U << 21), gpfsel2);
-    sseg_display(0x06); /* Initial floor 1, on all three displays. */
+    sseg_display(0x06);
 
     major = register_chrdev(0, DEVICE_NAME, &sseg_fops);
     if (major < 0) {
