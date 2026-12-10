@@ -7,4 +7,4 @@ source ~/linux/envsetup
 
 make -C "$PROJECT_ROOT/driver/7-segment" KDIR="${KDIR:-$HOME/linux}"
 
-scp "$PROJECT_ROOT/driver/7-segment/sseg.ko" "pi@$RASPBERRY_PI_IP:/home/pi/driver/sseg.ko"
+scp "$PROJECT_ROOT/driver/7-segment/7-segment.ko" "pi@$RASPBERRY_PI_IP:/home/pi/driver/7-segment.ko"
