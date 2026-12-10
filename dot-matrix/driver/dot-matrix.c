@@ -1,8 +1,3 @@
-/*
- * elev_dot.c - 74HC595 + 8x8 dot matrix (788BS) driver (Embedded Systems, final project)
- * DS = GPIO23, SH_CP = GPIO24, ST_CP = GPIO25. Target: Raspberry Pi 4B.
- * 74HC595 x 6: row chip Q0~Q7 -> R1~R8, column chip Q0~Q7 -> C1~C8
- */
 #include <linux/atomic.h>
 #include <linux/bitrev.h>
 #include <linux/cdev.h>
@@ -11,7 +6,7 @@
 #include <linux/fs.h>
 #include <linux/hrtimer.h>
 #include <linux/init.h>
-#include <linux/kernel.h> /* for sprintf() */
+#include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -19,40 +14,42 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/types.h>
-#include <linux/uaccess.h> /* for get_user and put_user */
+#include <linux/uaccess.h>
 #include <linux/version.h>
 
 #include <asm/io.h>
 #include <asm/uaccess.h>
 
-#include "elev_dot.h"
+#include <linux/ioctl.h>
 
-/*  Prototypes - this would normally go in a .h file */
+#define DOT_MATRIX_DEV    "/dev/dot-matrix"
+#define DOT_MATRIX_ROWS   8
+#define DOT_MATRIX_MAX    3
+#define DOT_MATRIX_MAGIC  0xBD
+#define DOT_MATRIX_CLEAR  _IO(DOT_MATRIX_MAGIC, 0)
+#define DOT_MATRIX_FILL   _IO(DOT_MATRIX_MAGIC, 1)
+
 static int dot_open(struct inode *, struct file *);
 static int dot_release(struct inode *, struct file *);
 static ssize_t dot_write(struct file *, const char __user *, size_t, loff_t *);
 static long dot_ioctl(struct file *filp, unsigned int, unsigned long);
 
 #define SUCCESS      0
-#define DEVICE_NAME  "elev_dot"
+#define DEVICE_NAME  "dot-matrix"
 
 enum {
     CDEV_NOT_USED = 0,
     CDEV_EXCLUSIVE_OPEN = 1,
 };
 
-/* Is device open? Used to prevent multiple access to device */
 static atomic_t already_open = ATOMIC_INIT(CDEV_NOT_USED);
 
-/* major number assigned to our device driver */
 static int major;
 
 static struct class *cls;
 
-//#define GPIO_BASE_ADDR  0x3F200000 /* For RPI 3B+ */
-#define GPIO_BASE_ADDR  0xFE200000 /* For RPI 4B */
+#define GPIO_BASE_ADDR  0xFE200000
 
-/* Covers GPIO pin 23,24,25 */
 static void __iomem *gpfsel2;
 static void __iomem *gpset0;
 static void __iomem *gpclr0;
@@ -61,7 +58,7 @@ static void __iomem *gpclr0;
 #define ROW_BYTE(r)    ((uint8_t)(1 << (r)))
 #define COL_BYTE(p)    ((uint8_t)~bitrev8(p))
 
-static uint8_t fb[ELEV_DOT_MAX][ELEV_DOT_ROWS];
+static uint8_t fb[DOT_MATRIX_MAX][DOT_MATRIX_ROWS];
 static DEFINE_SPINLOCK(fb_lock);
 static int cur_row;
 static struct hrtimer dot_timer;
@@ -79,13 +76,12 @@ static int dot_open(struct inode *inode, struct file *file)
     if (atomic_cmpxchg(&already_open, CDEV_NOT_USED, CDEV_EXCLUSIVE_OPEN))
         return -EBUSY;
 
-
     return SUCCESS;
 }
 
 static int dot_release(struct inode *inode, struct file *file)
 {
-    /* We're now ready for our next caller */
+
     atomic_set(&already_open, CDEV_NOT_USED);
 
     return SUCCESS;
@@ -96,9 +92,9 @@ static ssize_t dot_write(struct file *filp, const char __user *buff,
 {
     int m, res;
     unsigned long flags;
-    uint8_t buf[ELEV_DOT_MAX * ELEV_DOT_ROWS];
+    uint8_t buf[DOT_MATRIX_MAX * DOT_MATRIX_ROWS];
 
-    if (len != ELEV_DOT_ROWS && len != sizeof(buf))
+    if (len != DOT_MATRIX_ROWS && len != sizeof(buf))
         return -EINVAL;
 
     res = copy_from_user(buf, buff, len);
@@ -107,8 +103,8 @@ static ssize_t dot_write(struct file *filp, const char __user *buff,
     }
 
     spin_lock_irqsave(&fb_lock, flags);
-    for (m = 0; m < ELEV_DOT_MAX; m++)
-        memcpy(fb[m], len == ELEV_DOT_ROWS ? buf : buf + m * ELEV_DOT_ROWS, ELEV_DOT_ROWS);
+    for (m = 0; m < DOT_MATRIX_MAX; m++)
+        memcpy(fb[m], len == DOT_MATRIX_ROWS ? buf : buf + m * DOT_MATRIX_ROWS, DOT_MATRIX_ROWS);
     spin_unlock_irqrestore(&fb_lock, flags);
 
     return len;
@@ -120,15 +116,15 @@ static void dot_shift_byte(uint8_t val)
     uint8_t gp23val;
 
     for (i=0; i<8; i++) {
-        // set DH to HIGH/LOW
+
         gp23val = (0x80 & (val << i)) >> 7;
         writel(gp23val << 23, gpset0);
         writel((0x1 & !gp23val) << 23, gpclr0);
-        udelay(1); /* DS setup time before SH_CP */
-
-        writel(1 << 24, gpset0); // set SH_CP to HIGH
         udelay(1);
-        writel(1 << 24, gpclr0); // set SH_CP to LOW
+
+        writel(1 << 24, gpset0);
+        udelay(1);
+        writel(1 << 24, gpclr0);
     }
 }
 
@@ -136,39 +132,39 @@ static void dot_show_row(int r)
 {
     int m;
     unsigned long flags;
-    uint8_t line[ELEV_DOT_MAX];
+    uint8_t line[DOT_MATRIX_MAX];
 
     spin_lock_irqsave(&fb_lock, flags);
-    for (m = 0; m < ELEV_DOT_MAX; m++)
+    for (m = 0; m < DOT_MATRIX_MAX; m++)
         line[m] = fb[m][r];
     spin_unlock_irqrestore(&fb_lock, flags);
 
-    for (m = ELEV_DOT_MAX - 1; m >= 0; m--) {
+    for (m = DOT_MATRIX_MAX - 1; m >= 0; m--) {
         dot_shift_byte(COL_BYTE(line[m]));
         dot_shift_byte(ROW_BYTE(r));
     }
-    writel(1 << 25, gpset0); // set ST_CP to HIGH
+    writel(1 << 25, gpset0);
     udelay(1);
-    writel(1 << 25, gpclr0); // set ST_CP to LOW
+    writel(1 << 25, gpclr0);
 }
 
 static void dot_blank(void)
 {
     int m;
 
-    for (m = ELEV_DOT_MAX - 1; m >= 0; m--) {
+    for (m = DOT_MATRIX_MAX - 1; m >= 0; m--) {
         dot_shift_byte(0xFF);
         dot_shift_byte(0x00);
     }
-    writel(1 << 25, gpset0); // set ST_CP to HIGH
+    writel(1 << 25, gpset0);
     udelay(1);
-    writel(1 << 25, gpclr0); // set ST_CP to LOW
+    writel(1 << 25, gpclr0);
 }
 
 static enum hrtimer_restart dot_tick(struct hrtimer *t)
 {
     dot_show_row(cur_row);
-    cur_row = (cur_row + 1) % ELEV_DOT_ROWS;
+    cur_row = (cur_row + 1) % DOT_MATRIX_ROWS;
 
     hrtimer_forward_now(t, ns_to_ktime(ROW_PERIOD_NS));
     return HRTIMER_RESTART;
@@ -179,15 +175,15 @@ static long dot_ioctl(struct file *filp, unsigned int cmd,
 {
     unsigned long flags;
 
-    if (cmd != ELEV_DOT_CLEAR && cmd != ELEV_DOT_FILL)
+    if (cmd != DOT_MATRIX_CLEAR && cmd != DOT_MATRIX_FILL)
         return -ENOTTY;
 
     spin_lock_irqsave(&fb_lock, flags);
     switch (cmd) {
-    case ELEV_DOT_CLEAR:
+    case DOT_MATRIX_CLEAR:
         memset(fb, 0x00, sizeof(fb));
         break;
-    case ELEV_DOT_FILL:
+    case DOT_MATRIX_FILL:
         memset(fb, 0xFF, sizeof(fb));
         break;
     }
@@ -224,7 +220,6 @@ static int __init dot_init(void)
 #endif
     hrtimer_start(&dot_timer, ns_to_ktime(ROW_PERIOD_NS), HRTIMER_MODE_REL);
 
-    /* Hardware and timer are ready before publishing the character device. */
     major = register_chrdev(0, DEVICE_NAME, &chardev_fops);
     if (major < 0) {
         ret = major;
@@ -268,12 +263,10 @@ static void __exit dot_exit(void)
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
 
-    /* Unregister the device */
     unregister_chrdev(major, DEVICE_NAME);
 
     dot_blank();
 
-    // clear io mappings
     iounmap(gpfsel2);
     iounmap(gpset0);
     iounmap(gpclr0);

@@ -3,7 +3,7 @@ LD := $(CROSS_COMPILE)ld
 KDIR ?= /lib/modules/$(shell uname -r)/build
 PWD := $(CURDIR)
 
-obj-m += elev_dot.o
+obj-m += dot-matrix.o
 
 all:
 	make -C $(KDIR) M=$(PWD) modules

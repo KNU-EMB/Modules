@@ -7,4 +7,4 @@ source ~/linux/envsetup
 
 make -C "$PROJECT_ROOT/driver/dot-matrix" KDIR="${KDIR:-$HOME/linux}"
 
-scp "$PROJECT_ROOT/driver/dot-matrix/elev_dot.ko" "pi@$RASPBERRY_PI_IP:/home/pi/driver/elev_dot.ko"
+scp "$PROJECT_ROOT/driver/dot-matrix/dot-matrix.ko" "pi@$RASPBERRY_PI_IP:/home/pi/driver/dot-matrix.ko"
