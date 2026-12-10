@@ -1,8 +1,11 @@
+#include <linux/atomic.h>
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/init.h>
-#include <linux/io.h>
+
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -16,30 +19,80 @@
 #define SSEG_CLEAR_ALL _IO(SSEG_MAGIC, 1)
 
 #define DEVICE_NAME "7-segment"
-#define GPIO_BASE_ADDR 0xFE200000
 #define DS_PIN 17
 #define SH_PIN 27
 #define ST_PIN 18
 #define SSEG_COUNT 3
 
+static struct device *gpio_device;
+static struct gpio_desc *pins[3];
+static unsigned int pins_owned;
+static struct gpiod_lookup_table gpio_lookup = {
+    .dev_id = "elevator-7-segment",
+    .table = {
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 17, "io", 0, GPIO_ACTIVE_HIGH),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 27, "io", 1, GPIO_ACTIVE_HIGH),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 18, "io", 2, GPIO_ACTIVE_HIGH),
+        { }
+    },
+};
+
+static void release_pins(void)
+{
+    while (pins_owned)
+        gpiod_put(pins[--pins_owned]);
+    if (gpio_device) {
+        root_device_unregister(gpio_device);
+        gpio_device = NULL;
+    }
+    gpiod_remove_lookup_table(&gpio_lookup);
+}
+
+static int request_pins(void)
+{
+    int ret;
+    unsigned int i;
+
+    gpiod_add_lookup_table(&gpio_lookup);
+    gpio_device = root_device_register(gpio_lookup.dev_id);
+    if (IS_ERR(gpio_device)) {
+        ret = PTR_ERR(gpio_device);
+        gpio_device = NULL;
+        goto fail;
+    }
+    for (i = 0; i < ARRAY_SIZE(pins); i++) {
+        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_OUT_LOW);
+        if (IS_ERR(pins[i])) {
+            ret = PTR_ERR(pins[i]);
+            goto fail;
+        }
+        pins_owned++;
+        if (gpiod_cansleep(pins[i])) {
+            ret = -EOPNOTSUPP;
+            goto fail;
+        }
+    }
+    return 0;
+fail:
+    release_pins();
+    return ret;
+}
+
 static int major;
 static struct class *cls;
-static void __iomem *gpfsel1;
-static void __iomem *gpfsel2;
-static void __iomem *gpset0;
-static void __iomem *gpclr0;
 static DEFINE_MUTEX(sseg_lock);
+static atomic_t already_open = ATOMIC_INIT(0);
 
 static void sseg_shift_byte(uint8_t value)
 {
     int bit;
 
     for (bit = 7; bit >= 0; bit--) {
-        writel(BIT(DS_PIN), (value & BIT(bit)) ? gpset0 : gpclr0);
+        gpiod_set_value(pins[0], !!(value & BIT(bit)));
         udelay(1);
-        writel(BIT(SH_PIN), gpset0);
+        gpiod_set_value(pins[1], 1);
         udelay(1);
-        writel(BIT(SH_PIN), gpclr0);
+        gpiod_set_value(pins[1], 0);
     }
 }
 
@@ -50,9 +103,9 @@ static void sseg_display(uint8_t pattern)
     mutex_lock(&sseg_lock);
     for (display = 0; display < SSEG_COUNT; display++)
         sseg_shift_byte(pattern);
-    writel(BIT(ST_PIN), gpset0);
+    gpiod_set_value(pins[2], 1);
     udelay(1);
-    writel(BIT(ST_PIN), gpclr0);
+    gpiod_set_value(pins[2], 0);
     mutex_unlock(&sseg_lock);
 }
 
@@ -85,8 +138,22 @@ static long sseg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
 }
 
+static int sseg_open(struct inode *inode, struct file *file)
+{
+    return atomic_cmpxchg(&already_open, 0, 1) ? -EBUSY : 0;
+}
+
+static int sseg_release(struct inode *inode, struct file *file)
+{
+    sseg_display(0x00);
+    atomic_set(&already_open, 0);
+    return 0;
+}
+
 static const struct file_operations sseg_fops = {
     .owner = THIS_MODULE,
+    .open = sseg_open,
+    .release = sseg_release,
     .write = sseg_write,
     .unlocked_ioctl = sseg_ioctl,
 };
@@ -99,18 +166,9 @@ static int __init sseg_init(void)
     if (!of_machine_is_compatible("brcm,bcm2711"))
         return -ENODEV;
 
-    gpfsel1 = ioremap(GPIO_BASE_ADDR + 0x04, 4);
-    gpfsel2 = ioremap(GPIO_BASE_ADDR + 0x08, 4);
-    gpset0 = ioremap(GPIO_BASE_ADDR + 0x1C, 4);
-    gpclr0 = ioremap(GPIO_BASE_ADDR + 0x28, 4);
-    if (!gpfsel1 || !gpfsel2 || !gpset0 || !gpclr0) {
-        ret = -ENOMEM;
-        goto err_map;
-    }
-    writel(BIT(DS_PIN) | BIT(SH_PIN) | BIT(ST_PIN), gpclr0);
-    writel((readl(gpfsel1) & ~((7U << 21) | (7U << 24))) |
-           (1U << 21) | (1U << 24), gpfsel1);
-    writel((readl(gpfsel2) & ~(7U << 21)) | (1U << 21), gpfsel2);
+    ret = request_pins();
+    if (ret)
+        return ret;
     sseg_display(0x06);
 
     major = register_chrdev(0, DEVICE_NAME, &sseg_fops);
@@ -141,11 +199,7 @@ err_chrdev:
     unregister_chrdev(major, DEVICE_NAME);
 err_blank:
     sseg_display(0x00);
-err_map:
-    if (gpclr0) iounmap(gpclr0);
-    if (gpset0) iounmap(gpset0);
-    if (gpfsel2) iounmap(gpfsel2);
-    if (gpfsel1) iounmap(gpfsel1);
+    release_pins();
     return ret;
 }
 
@@ -155,10 +209,7 @@ static void __exit sseg_exit(void)
     class_destroy(cls);
     unregister_chrdev(major, DEVICE_NAME);
     sseg_display(0x00);
-    iounmap(gpclr0);
-    iounmap(gpset0);
-    iounmap(gpfsel2);
-    iounmap(gpfsel1);
+    release_pins();
 }
 
 module_init(sseg_init);
