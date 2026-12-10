@@ -18,6 +18,15 @@ void elevator_frame(const struct elevator *e, uint64_t now, uint8_t frame[24])
         for (row = 1; row < 7; row++)
             frame[row] = door_columns[position];
     }
-    memcpy(frame + 8, frame, 8);
-    memcpy(frame + 16, frame, 8);
+    for (unsigned floor = 1; floor <= 2; floor++) {
+        uint8_t *hall = frame + floor * 8;
+        if (e->phase == MOVING_UP || e->phase == MOVING_DOWN || e->floor == floor) {
+            memcpy(hall, frame, 8);
+        } else {
+            memset(hall, 0, 8);
+            hall[0] = hall[7] = 0xff;
+            for (row = 1; row < 7; row++)
+                hall[row] = 0x99;
+        }
+    }
 }
