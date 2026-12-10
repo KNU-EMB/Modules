@@ -1,3 +1,5 @@
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
 #include <linux/cdev.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -9,14 +11,14 @@
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 
-#include <asm/io.h>
-
 #include <linux/of.h>
 
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <linux/version.h>
-#include <linux/semaphore.h>
+#include <linux/atomic.h>
+#include <linux/poll.h>
+#include <linux/wait.h>
 #include <linux/kfifo.h>
 #include <linux/spinlock.h>
 
@@ -31,7 +33,62 @@
 
 #define BUTTON_MASK ((1U << 5) | (1U << 6) | (1U << 12) | (1U << 16) | (1U << 13) | (1U << 26))
 
-#define GPIO_BASE_ADDR 0xFE200000 /* For RPI4B */
+static struct device *gpio_device;
+static struct gpio_desc *pins[6];
+static unsigned int pins_owned;
+static struct gpiod_lookup_table gpio_lookup = {
+    .dev_id = "elevator-button",
+    .table = {
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 5, "io", 0, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 6, "io", 1, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 12, "io", 2, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 16, "io", 3, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 13, "io", 4, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 26, "io", 5, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
+        { }
+    },
+};
+
+static void release_pins(void)
+{
+    while (pins_owned)
+        gpiod_put(pins[--pins_owned]);
+    if (gpio_device) {
+        root_device_unregister(gpio_device);
+        gpio_device = NULL;
+    }
+    gpiod_remove_lookup_table(&gpio_lookup);
+}
+
+static int request_pins(void)
+{
+    int ret;
+    unsigned int i;
+
+    gpiod_add_lookup_table(&gpio_lookup);
+    gpio_device = root_device_register(gpio_lookup.dev_id);
+    if (IS_ERR(gpio_device)) {
+        ret = PTR_ERR(gpio_device);
+        gpio_device = NULL;
+        goto fail;
+    }
+    for (i = 0; i < ARRAY_SIZE(pins); i++) {
+        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_IN);
+        if (IS_ERR(pins[i])) {
+            ret = PTR_ERR(pins[i]);
+            goto fail;
+        }
+        pins_owned++;
+        if (gpiod_cansleep(pins[i])) {
+            ret = -EOPNOTSUPP;
+            goto fail;
+        }
+    }
+    return 0;
+fail:
+    release_pins();
+    return ret;
+}
 
 static int major;
 static struct device *dev;
@@ -40,24 +97,18 @@ static struct class *cls;
 #define SAMPLE_MS 5
 #define DEBOUNCE_MS 30
 
-static void __iomem *gpio_base;
-static void __iomem *gpsel0;
-static void __iomem *gpsel1;
-static void __iomem *gpsel2;
-static void __iomem *gplev0;
-static void __iomem *gppuppdn0;
-static void __iomem *gppuppdn1;
-
 static struct delayed_work sample_work;
 
 static bool test_mode;
 module_param(test_mode, bool, 0444);
 MODULE_PARM_DESC(test_mode, "Enable virtual button input without GPIO access");
 
-static struct semaphore my_semaphore;
+static atomic_t already_open = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(button_wait);
 static DEFINE_KFIFO(button_fifo, unsigned char, 32);
 static DEFINE_SPINLOCK(button_lock);
 
+static __poll_t button_poll(struct file *, poll_table *);
 static int button_open(struct inode *, struct file *);
 static int button_release(struct inode *, struct file *);
 static ssize_t button_read(struct file *, char __user *, size_t, loff_t *);
@@ -68,39 +119,56 @@ static struct file_operations button_fops = {
     .open = button_open,
     .release = button_release,
     .read = button_read,
+    .poll = button_poll,
     .write = button_write,
 };
 
 static int button_open(struct inode *inode, struct file *file) {
-    pr_info("Device driver %s is opened.\n", DEVICE_NAME);
+    if (atomic_cmpxchg(&already_open, 0, 1))
+        return -EBUSY;
     return 0;
 }
 
 static int button_release(struct inode *inode, struct file *file) {
-    pr_info("Device driver %s is closed.\n", DEVICE_NAME);
+    atomic_set(&already_open, 0);
     return 0;
 }
 
-static ssize_t button_read(struct file *filep, char __user *buff, size_t len, loff_t *off) {
+static bool button_ready(void)
+{
+    unsigned long flags;
+    bool ready;
+
+    spin_lock_irqsave(&button_lock, flags);
+    ready = !kfifo_is_empty(&button_fifo);
+    spin_unlock_irqrestore(&button_lock, flags);
+    return ready;
+}
+
+static __poll_t button_poll(struct file *file, poll_table *wait)
+{
+    poll_wait(file, &button_wait, wait);
+    return button_ready() ? EPOLLIN | EPOLLRDNORM : 0;
+}
+
+static ssize_t button_read(struct file *filep, char __user *buff, size_t len, loff_t *off)
+{
     unsigned char event;
+    int ret;
 
-    if (len == 0) {
+    if (!len)
         return 0;
-    }
-
-    if (filep->f_flags & O_NONBLOCK) {
-        if (down_trylock(&my_semaphore))
+    for (;;) {
+        if (kfifo_out_spinlocked(&button_fifo, &event, 1, &button_lock))
+            break;
+        if (filep->f_flags & O_NONBLOCK)
             return -EAGAIN;
-    } else if (down_interruptible(&my_semaphore)) {
-        return -ERESTARTSYS;
+        ret = wait_event_interruptible(button_wait, button_ready());
+        if (ret)
+            return ret;
     }
-
-    if (!kfifo_out_spinlocked(&button_fifo, &event, 1, &button_lock))
-        return -EIO;
-
     if (copy_to_user(buff, &event, 1))
         return -EFAULT;
-
     return 1;
 }
 
@@ -110,7 +178,7 @@ static int button_event(unsigned char event) {
         return -ENOSPC;
     }
 
-    up(&my_semaphore);
+    wake_up_interruptible_poll(&button_wait, EPOLLIN | EPOLLRDNORM);
     return 0;
 }
 
@@ -171,20 +239,14 @@ static void button_sample(uint32_t levels, unsigned long now)
 
 static void button_sample_work(struct work_struct *work)
 {
-    button_sample(readl(gplev0), jiffies);
-    schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
-}
+    unsigned int i;
+    uint32_t levels = 0;
 
-static void button_gpio_init(void)
-{
-    writel(readl(gpsel0) & ~((7U << 15) | (7U << 18)), gpsel0);
-    writel(readl(gpsel1) & ~((7U << 6) | (7U << 9) | (7U << 18)), gpsel1);
-    writel(readl(gpsel2) & ~(7U << 18), gpsel2);
-    writel((readl(gppuppdn0) & ~((3U << 10) | (3U << 12) |
-           (3U << 24) | (3U << 26))) |
-           (1U << 10) | (1U << 12) | (1U << 24) | (1U << 26), gppuppdn0);
-    writel((readl(gppuppdn1) & ~((3U << 0) | (3U << 20))) |
-           (1U << 0) | (1U << 20), gppuppdn1);
+    for (i = 0; i < ARRAY_SIZE(pins); i++)
+        if (gpiod_get_value(pins[i]))
+            levels |= BIT(button_pins[i]);
+    button_sample(levels, jiffies);
+    schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
 }
 
 static int __init button_init(void) {
@@ -196,20 +258,10 @@ static int __init button_init(void) {
     }
 
     if (!test_mode) {
-        gpio_base = ioremap(GPIO_BASE_ADDR, 0x100);
-        if (!gpio_base) {
-            return -ENOMEM;
-        }
-
-        gpsel0 = gpio_base + 0x00;
-        gpsel1 = gpio_base + 0x04;
-        gpsel2 = gpio_base + 0x08;
-        gplev0 = gpio_base + 0x34;
-        gppuppdn0 = gpio_base + 0xE4;
-        gppuppdn1 = gpio_base + 0xE8;
+        ret = request_pins();
+        if (ret)
+            return ret;
     }
-
-    sema_init(&my_semaphore, 0);
 
     major = register_chrdev(0, DEVICE_NAME, &button_fops);
     if (major < 0) {
@@ -243,7 +295,6 @@ static int __init button_init(void) {
         return 0;
     }
 
-    button_gpio_init();
     INIT_DELAYED_WORK(&sample_work, button_sample_work);
     schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
 
@@ -257,14 +308,14 @@ err_chrdev:
     unregister_chrdev(major, DEVICE_NAME);
 err_map:
     if (!test_mode)
-        iounmap(gpio_base);
+        release_pins();
     return ret;
 }
 
 static void __exit button_exit(void) {
     if (!test_mode) {
         cancel_delayed_work_sync(&sample_work);
-        iounmap(gpio_base);
+        release_pins();
     }
 
     device_destroy(cls, MKDEV(major, 0));

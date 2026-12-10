@@ -1,11 +1,10 @@
-CC = $(CROSS_COMPILE)gcc
-LD = $(CROSS_COMPILE)ld
+obj-m += button.o
+
 KDIR ?= /lib/modules/$(shell uname -r)/build
-PWD = $(CURDIR)
 
-obj-m = button.o
-
+.PHONY: all clean
 all:
-	make -C $(KDIR) M=$(PWD) modules
+	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" modules
+
 clean:
-	make -C $(KDIR) M=$(PWD) clean
+	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" clean
