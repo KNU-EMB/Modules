@@ -30,8 +30,8 @@ Raspberry Pi 4B의 Button, Buzzer, Dot-Matrix, 7-Segment 드라이버를 연결�
 |---|---|
 | `/dev/button` | `O_NONBLOCK`, 바이너리 1바이트 이벤트 1~6 읽기 |
 | `/dev/buzzer` | 같은 파일을 계속 열어 두고 1바이트 0/1 쓰기 |
-| `/dev/7segment` | 현재 층 1/2를 바이너리 1바이트로 쓰기 |
-| `/dev/elev_dot` | IN·OUT1·OUT2 순서의 24바이트 화면 쓰기 |
+| `/dev/7-segment` | 현재 층 1/2를 바이너리 1바이트로 쓰기 |
+| `/dev/dot-matrix` | IN·OUT1·OUT2 순서의 24바이트 화면 쓰기 |
 
 20ms 주기의 단일 이벤트 루프에서 단조 시계(`CLOCK_MONOTONIC`)로 시간을 계산합니다. 한 주기에 최대 32개 입력을 처리하므로 지속적인 입력이 타이머를 막지 않습니다. Button 드라이버에 poll 인터페이스가 없어 비차단 read를 사용합니다.
 
@@ -62,7 +62,7 @@ sudo ./elevator
 - 빌드 환경: `~/linux/envsetup`
 - Application 전체 소스: `~/term_project/application`
 - Pi 실행 파일: `/home/pi/application/elevator`
-- Pi 커널 모듈: `/home/pi/driver/buzzer.ko`, `button.ko`, `elev_dot.ko`, `sseg.ko`
+- Pi 커널 모듈: `/home/pi/driver/buzzer.ko`, `button.ko`, `dot-matrix.ko`, `7-segment.ko`
 - 기본 Pi 주소: `192.168.200.100`, 사용자: `pi`
 
 Pi에 `/home/pi/application` 디렉터리를 먼저 준비합니다. 네 커널 모듈은 각각의 build 스크립트로 미리 전송합니다. Application은 `envsetup`의 `CROSS_COMPILE`을 우선하고, 없으면 `CC`로 컴파일러를 선택합니다. `ENVSETUP` 환경 변수로 환경 설정 파일 경로를 바꿀 수 있습니다.
@@ -78,7 +78,7 @@ scp scripts/application_check.sh pi@192.168.200.100:/home/pi/
 bash /home/pi/application_check.sh
 ```
 
-build 스크립트는 드라이버를 빌드하지 않고 응용 프로그램만 빌드·전송합니다. check 스크립트는 필요한 모듈을 Buzzer → Button → Dot-Matrix → 7-Segment 순으로 적재하고 앱을 실행합니다. 종료 시 자신이 적재한 모듈만 역순으로 제거하고, 기존 적재 모듈은 유지합니다. Button이 `test_mode=1`이면 실행을 중단합니다. 두 스크립트 모두 셸 함수가 없습니다.
+build 스크립트는 드라이버를 빌드하지 않고 응용 프로그램만 빌드·전송합니다. check 스크립트는 필요한 모듈을 Buzzer → Button → Dot-Matrix → 7-Segment 순으로 적재하고 앱을 실행합니다. 종료 시 자신이 적재한 모듈만 역순으로 제거하고, 기존 적재 모듈은 유지합니다. Button이 `test_mode=1`이면 실행을 중단합니다. 두 스크립트 모두 셸 함수가 없습니다. 모듈 파일은 `dot-matrix.ko`, `7-segment.ko`를 사용하고, 적재 여부 확인과 제거에는 커널 내부 이름인 `dot_matrix`, `7_segment`를 사용합니다. 셸 스크립트는 `.gitattributes`로 LF 줄바꿈을 유지합니다.
 
 Pi 없이 로직을 확인하려면 일반 Linux에서 빌드한 뒤 실행합니다. `--mock`은 장치 파일을 열지 않으며 동일한 상태 머신과 화면 생성 코드를 사용합니다.
 
