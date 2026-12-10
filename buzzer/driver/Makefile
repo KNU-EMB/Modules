@@ -1,9 +1,10 @@
 obj-m += buzzer.o
 
-KDIR = /lib/modules/$(shell uname -r)/build
+KDIR ?= /lib/modules/$(shell uname -r)/build
 
+.PHONY: all clean
 all:
-	make -C $(KDIR) M=$(CURDIR) modules
+	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" modules
 
 clean:
-	make -C $(KDIR) M=$(CURDIR) clean
+	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" clean
