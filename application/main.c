@@ -38,7 +38,7 @@ static void usage(FILE *stream, const char *program)
         "  --beep-ms N    Arrival beep (default 500, 0 disables)\n"
         "Times: 1..600000 ms, beep permits 0. Loop interval: 20 ms.\n"
         "Mock input: 1/2=floor, 3=open, 4=close, 5=hall1, 6=hall2, q=quit.\n"
-        "Real mode uses /dev/button, /dev/buzzer, /dev/7segment, /dev/elev_dot.\n",
+        "Real mode uses /dev/button, /dev/buzzer, /dev/7-segment, /dev/dot-matrix.\n",
         program);
 }
 

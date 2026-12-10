@@ -53,11 +53,11 @@ int devices_close(struct devices *d)
         result = -1;
     }
     if (d->dot >= 0 && clear_display(d->dot, DOT_CLEAR) < 0) {
-        perror("clear /dev/elev_dot");
+        perror("clear /dev/dot-matrix");
         result = -1;
     }
     if (d->segment >= 0 && clear_display(d->segment, SEGMENT_CLEAR) < 0) {
-        perror("clear /dev/7segment");
+        perror("clear /dev/7-segment");
         result = -1;
     }
     int *fds[] = {&d->dot, &d->segment, &d->buzzer, &d->button};
@@ -101,14 +101,14 @@ int devices_open(struct devices *d, bool mock)
         goto fail;
     }
     /* Acquire both exclusive outputs before touching the shared segment device. */
-    d->dot = open("/dev/elev_dot", O_WRONLY | O_CLOEXEC);
+    d->dot = open("/dev/dot-matrix", O_WRONLY | O_CLOEXEC);
     if (d->dot < 0) {
-        perror("open /dev/elev_dot");
+        perror("open /dev/dot-matrix");
         goto fail;
     }
-    d->segment = open("/dev/7segment", O_WRONLY | O_CLOEXEC);
+    d->segment = open("/dev/7-segment", O_WRONLY | O_CLOEXEC);
     if (d->segment < 0) {
-        perror("open /dev/7segment");
+        perror("open /dev/7-segment");
         goto fail;
     }
     return 0;
@@ -156,7 +156,7 @@ int devices_render(struct devices *d, const struct elevator *e, uint64_t now)
         if (d->mock) {
             printf("OUTPUT floor=%u\n", value);
         } else if (command_write(d->segment, &value, 1) < 0) {
-            perror("write /dev/7segment");
+            perror("write /dev/7-segment");
             return -1;
         }
         d->shown_floor = e->floor;
@@ -168,7 +168,7 @@ int devices_render(struct devices *d, const struct elevator *e, uint64_t now)
                 printf("%02x", frame[i]);
             putchar('\n');
         } else if (command_write(d->dot, frame, sizeof(frame)) < 0) {
-            perror("write /dev/elev_dot");
+            perror("write /dev/dot-matrix");
             return -1;
         }
         memcpy(d->shown_frame, frame, sizeof(frame));
