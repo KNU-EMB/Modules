@@ -1,3 +1,5 @@
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
 #include <linux/atomic.h>
 #include <linux/bitrev.h>
 #include <linux/cdev.h>
@@ -17,7 +19,6 @@
 #include <linux/uaccess.h>
 #include <linux/version.h>
 
-#include <asm/io.h>
 #include <asm/uaccess.h>
 
 #include <linux/ioctl.h>
@@ -29,6 +30,7 @@
 #define DOT_MATRIX_CLEAR  _IO(DOT_MATRIX_MAGIC, 0)
 #define DOT_MATRIX_FILL   _IO(DOT_MATRIX_MAGIC, 1)
 
+static void dot_blank(void);
 static int dot_open(struct inode *, struct file *);
 static int dot_release(struct inode *, struct file *);
 static ssize_t dot_write(struct file *, const char __user *, size_t, loff_t *);
@@ -44,15 +46,63 @@ enum {
 
 static atomic_t already_open = ATOMIC_INIT(CDEV_NOT_USED);
 
+static struct device *gpio_device;
+static struct gpio_desc *pins[3];
+static unsigned int pins_owned;
+static struct gpiod_lookup_table gpio_lookup = {
+    .dev_id = "elevator-dot-matrix",
+    .table = {
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 23, "io", 0, GPIO_ACTIVE_HIGH),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 24, "io", 1, GPIO_ACTIVE_HIGH),
+        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 25, "io", 2, GPIO_ACTIVE_HIGH),
+        { }
+    },
+};
+
+static void release_pins(void)
+{
+    while (pins_owned)
+        gpiod_put(pins[--pins_owned]);
+    if (gpio_device) {
+        root_device_unregister(gpio_device);
+        gpio_device = NULL;
+    }
+    gpiod_remove_lookup_table(&gpio_lookup);
+}
+
+static int request_pins(void)
+{
+    int ret;
+    unsigned int i;
+
+    gpiod_add_lookup_table(&gpio_lookup);
+    gpio_device = root_device_register(gpio_lookup.dev_id);
+    if (IS_ERR(gpio_device)) {
+        ret = PTR_ERR(gpio_device);
+        gpio_device = NULL;
+        goto fail;
+    }
+    for (i = 0; i < ARRAY_SIZE(pins); i++) {
+        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_OUT_LOW);
+        if (IS_ERR(pins[i])) {
+            ret = PTR_ERR(pins[i]);
+            goto fail;
+        }
+        pins_owned++;
+        if (gpiod_cansleep(pins[i])) {
+            ret = -EOPNOTSUPP;
+            goto fail;
+        }
+    }
+    return 0;
+fail:
+    release_pins();
+    return ret;
+}
+
 static int major;
 
 static struct class *cls;
-
-#define GPIO_BASE_ADDR  0xFE200000
-
-static void __iomem *gpfsel2;
-static void __iomem *gpset0;
-static void __iomem *gpclr0;
 
 #define ROW_PERIOD_NS  (1000 * 1000)
 #define ROW_BYTE(r)    ((uint8_t)(1 << (r)))
@@ -82,6 +132,11 @@ static int dot_open(struct inode *inode, struct file *file)
 static int dot_release(struct inode *inode, struct file *file)
 {
 
+    hrtimer_cancel(&dot_timer);
+    memset(fb, 0, sizeof(fb));
+    dot_blank();
+    cur_row = 0;
+    hrtimer_start(&dot_timer, ns_to_ktime(ROW_PERIOD_NS), HRTIMER_MODE_REL);
     atomic_set(&already_open, CDEV_NOT_USED);
 
     return SUCCESS;
@@ -118,13 +173,12 @@ static void dot_shift_byte(uint8_t val)
     for (i=0; i<8; i++) {
 
         gp23val = (0x80 & (val << i)) >> 7;
-        writel(gp23val << 23, gpset0);
-        writel((0x1 & !gp23val) << 23, gpclr0);
+        gpiod_set_value(pins[0], gp23val);
         udelay(1);
 
-        writel(1 << 24, gpset0);
+        gpiod_set_value(pins[1], 1);
         udelay(1);
-        writel(1 << 24, gpclr0);
+        gpiod_set_value(pins[1], 0);
     }
 }
 
@@ -143,9 +197,9 @@ static void dot_show_row(int r)
         dot_shift_byte(COL_BYTE(line[m]));
         dot_shift_byte(ROW_BYTE(r));
     }
-    writel(1 << 25, gpset0);
+    gpiod_set_value(pins[2], 1);
     udelay(1);
-    writel(1 << 25, gpclr0);
+    gpiod_set_value(pins[2], 0);
 }
 
 static void dot_blank(void)
@@ -156,9 +210,9 @@ static void dot_blank(void)
         dot_shift_byte(0xFF);
         dot_shift_byte(0x00);
     }
-    writel(1 << 25, gpset0);
+    gpiod_set_value(pins[2], 1);
     udelay(1);
-    writel(1 << 25, gpclr0);
+    gpiod_set_value(pins[2], 0);
 }
 
 static enum hrtimer_restart dot_tick(struct hrtimer *t)
@@ -200,16 +254,9 @@ static int __init dot_init(void)
     if (!of_machine_is_compatible("brcm,bcm2711"))
         return -ENODEV;
 
-    gpfsel2 = ioremap(GPIO_BASE_ADDR + 0x08, 4);
-    gpset0 = ioremap(GPIO_BASE_ADDR + 0x1C, 4);
-    gpclr0 = ioremap(GPIO_BASE_ADDR + 0x28, 4);
-    if (!gpfsel2 || !gpset0 || !gpclr0) {
-        ret = -ENOMEM;
-        goto err_map;
-    }
-    writel(BIT(23) | BIT(24) | BIT(25), gpclr0);
-    writel((readl(gpfsel2) & ~((7U << 9) | (7U << 12) | (7U << 15))) |
-           (1U << 9) | (1U << 12) | (1U << 15), gpfsel2);
+    ret = request_pins();
+    if (ret)
+        return ret;
     dot_blank();
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
@@ -249,10 +296,7 @@ err_chrdev:
 err_timer:
     hrtimer_cancel(&dot_timer);
     dot_blank();
-err_map:
-    if (gpclr0) iounmap(gpclr0);
-    if (gpset0) iounmap(gpset0);
-    if (gpfsel2) iounmap(gpfsel2);
+    release_pins();
     return ret;
 }
 
@@ -267,9 +311,7 @@ static void __exit dot_exit(void)
 
     dot_blank();
 
-    iounmap(gpfsel2);
-    iounmap(gpset0);
-    iounmap(gpclr0);
+    release_pins();
 }
 
 module_init(dot_init);
