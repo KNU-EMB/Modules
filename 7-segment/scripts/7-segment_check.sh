@@ -10,9 +10,13 @@ ls -l /dev/7-segment
 
 sudo dmesg | tail -n 10
 
-printf '\x01' | sudo tee /dev/7-segment >/dev/null
+sudo bash -c '
+exec 3>/dev/7-segment
+printf "\x01" >&3
 sleep 2
-printf '\x02' | sudo tee /dev/7-segment >/dev/null
+printf "\x02" >&3
 sleep 2
-printf '\x01' | sudo tee /dev/7-segment >/dev/null
+printf "\x01" >&3
 sleep 2
+exec 3>&-
+'
