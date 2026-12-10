@@ -21,16 +21,16 @@ Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 Dot-Matrix 드라이버입니�
 
 ## 인터페이스
 
-장치 경로는 `/dev/elev_dot`입니다.
+장치 경로는 `/dev/dot-matrix`입니다. 소스와 빌드 파일은 `dot-matrix.c`, `dot-matrix.ko`이며, 커널 내부 모듈 이름(`lsmod`, `rmmod`)은 `dot_matrix`입니다.
 
 | 명령 | 의미 |
 |---|---|
 | write 8바이트 | 세 화면에 같은 그림 |
 | write 24바이트 | IN·OUT1·OUT2 순서의 개별 그림 |
-| ELEV_DOT_CLEAR | 전체 끄기 |
-| ELEV_DOT_FILL | 전체 켜기 |
+| DOT_MATRIX_CLEAR | 전체 끄기 |
+| DOT_MATRIX_FILL | 전체 켜기 |
 
-한 바이트는 한 행이며 bit7이 왼쪽 점입니다. ioctl 정의는 `driver/elev_dot.h`를 사용합니다. 잘못된 길이는 `EINVAL`, 알 수 없는 ioctl은 `ENOTTY`, 사용자 메모리 오류는 `EFAULT`입니다.
+한 바이트는 한 행이며 bit7이 왼쪽 점입니다. ioctl 상수는 `driver/dot-matrix.c` 안에 정의되어 있습니다. 잘못된 길이는 `EINVAL`, 알 수 없는 ioctl은 `ENOTTY`, 사용자 메모리 오류는 `EFAULT`입니다.
 
 ## 빌드 및 확인
 
@@ -40,7 +40,7 @@ Button 예제와 같은 분리형 작업 경로를 사용합니다.
 
 - 빌드 환경: `~/linux/envsetup`
 - 드라이버: `~/term_project/driver/dot-matrix`
-- Pi 전송 위치: `/home/pi/driver/elev_dot.ko`
+- Pi 전송 위치: `/home/pi/driver/dot-matrix.ko`
 - 기본 Pi 주소: `192.168.200.100`, 사용자: `pi`
 
 저장소의 `driver/` 내용을 위 드라이버 디렉터리에 준비하고 Pi에 `/home/pi/driver` 디렉터리를 먼저 만들어 둡니다. 실행 중인 Pi 커널과 일치하는 빌드 트리를 사용합니다.
@@ -60,7 +60,7 @@ bash /home/pi/dot-matrix_check.sh
 ```
 
 `KDIR` 환경 변수로 커널 빌드 경로를 지정할 수 있으며 기본값은 `~/linux`입니다.
-Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver`를 실행한 뒤 생성된 `elev_dot.ko`를 `/home/pi/driver/`로 복사합니다.
+Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver`를 실행한 뒤 생성된 `dot-matrix.ko`를 `/home/pi/driver/`로 복사합니다.
 
 check 스크립트는 모듈 적재, `lsmod`, 장치 파일, 커널 로그 확인 후 직접 입출력을 수행합니다. 종료 시 모듈을 제거합니다. 이미 적재된 모듈은 자동으로 제거하지 않고 `insmod` 단계에서 중단합니다.
 
