@@ -1,5 +1,3 @@
-#include <linux/gpio/consumer.h>
-#include <linux/gpio/machine.h>
 #include <linux/cdev.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -11,8 +9,6 @@
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 
-#include <linux/of.h>
-
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <linux/version.h>
@@ -21,6 +17,8 @@
 #include <linux/wait.h>
 #include <linux/kfifo.h>
 #include <linux/spinlock.h>
+
+#include "../../common/bcm2711_gpio.h"
 
 #define DEVICE_NAME "button"
 
@@ -31,64 +29,7 @@
 #define BUTTON_OUT1_UP 5
 #define BUTTON_OUT2_DOWN 6
 
-#define BUTTON_MASK ((1U << 5) | (1U << 6) | (1U << 12) | (1U << 16) | (1U << 13) | (1U << 26))
-
-static struct device *gpio_device;
-static struct gpio_desc *pins[6];
-static unsigned int pins_owned;
-static struct gpiod_lookup_table gpio_lookup = {
-    .dev_id = "elevator-button",
-    .table = {
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 5, "io", 0, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 6, "io", 1, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 12, "io", 2, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 16, "io", 3, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 13, "io", 4, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 26, "io", 5, GPIO_ACTIVE_HIGH | GPIO_PULL_UP),
-        { }
-    },
-};
-
-static void release_pins(void)
-{
-    while (pins_owned)
-        gpiod_put(pins[--pins_owned]);
-    if (gpio_device) {
-        root_device_unregister(gpio_device);
-        gpio_device = NULL;
-    }
-    gpiod_remove_lookup_table(&gpio_lookup);
-}
-
-static int request_pins(void)
-{
-    int ret;
-    unsigned int i;
-
-    gpiod_add_lookup_table(&gpio_lookup);
-    gpio_device = root_device_register(gpio_lookup.dev_id);
-    if (IS_ERR(gpio_device)) {
-        ret = PTR_ERR(gpio_device);
-        gpio_device = NULL;
-        goto fail;
-    }
-    for (i = 0; i < ARRAY_SIZE(pins); i++) {
-        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_IN);
-        if (IS_ERR(pins[i])) {
-            ret = PTR_ERR(pins[i]);
-            goto fail;
-        }
-        pins_owned++;
-        if (gpiod_cansleep(pins[i])) {
-            ret = -EOPNOTSUPP;
-            goto fail;
-        }
-    }
-    return 0;
-fail:
-    release_pins();
-    return ret;
-}
+static struct bcm2711_gpio gpio;
 
 static int major;
 static struct device *dev;
@@ -239,26 +180,20 @@ static void button_sample(uint32_t levels, unsigned long now)
 
 static void button_sample_work(struct work_struct *work)
 {
-    unsigned int i;
-    uint32_t levels = 0;
-
-    for (i = 0; i < ARRAY_SIZE(pins); i++)
-        if (gpiod_get_value(pins[i]))
-            levels |= BIT(button_pins[i]);
-    button_sample(levels, jiffies);
+    button_sample(bcm2711_gpio_levels(&gpio), jiffies);
     schedule_delayed_work(&sample_work, msecs_to_jiffies(SAMPLE_MS));
 }
 
 static int __init button_init(void) {
     int ret;
 
-    if (!test_mode && !of_machine_is_compatible("brcm,bcm2711")) {
-        pr_err("Normal mode requires a BCM2711 device.\n");
-        return -ENODEV;
-    }
-
     if (!test_mode) {
-        ret = request_pins();
+        unsigned int i;
+        u32 mask = 0;
+
+        for (i = 0; i < ARRAY_SIZE(button_pins); i++)
+            mask |= BIT(button_pins[i]);
+        ret = bcm2711_gpio_setup(&gpio, mask, false);
         if (ret)
             return ret;
     }
@@ -308,14 +243,14 @@ err_chrdev:
     unregister_chrdev(major, DEVICE_NAME);
 err_map:
     if (!test_mode)
-        release_pins();
+        bcm2711_gpio_release(&gpio);
     return ret;
 }
 
 static void __exit button_exit(void) {
     if (!test_mode) {
         cancel_delayed_work_sync(&sample_work);
-        release_pins();
+        bcm2711_gpio_release(&gpio);
     }
 
     device_destroy(cls, MKDEV(major, 0));
