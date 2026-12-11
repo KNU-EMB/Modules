@@ -10,6 +10,16 @@ Raspberry Pi 4B(BCM2711), 버튼 6개, 능동 부저·NPN, 74HC595 9개, 7-Segme
 | 7-Segment | `/dev/7-segment` | DS 17, SH 27, ST 18 | [7-Segment](7-segment/README.md) |
 | Application | 네 장치 연결 | 직접 GPIO 접근 없음 | [Application](application/README.md) |
 
+## 회로도와 배선
+
+[회로도 및 브레드보드 배치도 v2](docs/circuit/README.md)를 따릅니다. 이 도면의 버튼, 부저, 7세그, 도트 표시부는 모두 **3.3V**를 사용합니다. 5V 핀은 연결하지 않습니다.
+
+## GPIO 직접 제어
+
+네 모듈은 Pi 4B의 BCM2711을 확인한 뒤 Device Tree에서 GPIO 주소를 가져와 `ioremap`으로 매핑합니다. 출력 방향은 `GPFSEL`, HIGH/LOW는 `GPSET0`/`GPCLR0`로 설정합니다. 버튼은 `GPIO_PUP_PDN_CNTRL_REG0/1`에서 풀업을 켜고 `GPLEV0`에서 입력을 읽습니다. 가상 버튼 모드(`test_mode=1`)는 하드웨어에 접근하지 않습니다.
+
+GPIO 핀을 커널에 예약하지 않습니다. 적재 전에 `pinctrl get`으로 핀 모드를 확인하고 같은 핀을 쓰는 오버레이, 서비스 또는 장치를 끄세요. 입력 모드가 아닌 핀은 모듈이 거부하지만, 입력 모드인 핀의 다른 사용자는 감지할 수 없습니다. 공용 `GPFSEL` 및 풀업 레지스터를 읽고 수정하므로 제공된 스크립트처럼 모듈을 하나씩 적재하고 제거하세요. 커널 pinctrl과 잠금을 공유하지 않으므로, 적재 또는 제거 중에 같은 레지스터의 다른 핀 설정을 동시에 바꿔도 경합이 생길 수 있습니다. 이전 드라이버를 제거했는데도 핀이 출력으로 남았다면 전원을 끈 상태에서 배선을 확인한 뒤 Pi를 다시 부팅하세요.
+
 ## 빌드와 실행
 
 저장소 구조를 유지한 채 Linux에서 빌드합니다. 드라이버 스크립트는 자신의 위치로부터 저장소 루트를 계산합니다. `ENVSETUP` 또는 `~/linux/envsetup` 파일이 있으면 적용하며, `KDIR`은 Pi의 커널 빌드 디렉터리를 지정합니다. 크로스 빌드는 `ARCH`와 `CROSS_COMPILE`도 대상에 맞춰 설정합니다.

@@ -1,5 +1,3 @@
-#include <linux/gpio/consumer.h>
-#include <linux/gpio/machine.h>
 #include <linux/atomic.h>
 #include <linux/bitrev.h>
 #include <linux/cdev.h>
@@ -11,7 +9,6 @@
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
-#include <linux/of.h>
 #include <linux/printk.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -22,6 +19,8 @@
 #include <asm/uaccess.h>
 
 #include <linux/ioctl.h>
+
+#include "../../common/bcm2711_gpio.h"
 
 #define DOT_MATRIX_DEV    "/dev/dot-matrix"
 #define DOT_MATRIX_ROWS   8
@@ -38,6 +37,9 @@ static long dot_ioctl(struct file *filp, unsigned int, unsigned long);
 
 #define SUCCESS      0
 #define DEVICE_NAME  "dot-matrix"
+#define DS_PIN 23
+#define SH_PIN 24
+#define ST_PIN 25
 
 enum {
     CDEV_NOT_USED = 0,
@@ -46,59 +48,7 @@ enum {
 
 static atomic_t already_open = ATOMIC_INIT(CDEV_NOT_USED);
 
-static struct device *gpio_device;
-static struct gpio_desc *pins[3];
-static unsigned int pins_owned;
-static struct gpiod_lookup_table gpio_lookup = {
-    .dev_id = "elevator-dot-matrix",
-    .table = {
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 23, "io", 0, GPIO_ACTIVE_HIGH),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 24, "io", 1, GPIO_ACTIVE_HIGH),
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 25, "io", 2, GPIO_ACTIVE_HIGH),
-        { }
-    },
-};
-
-static void release_pins(void)
-{
-    while (pins_owned)
-        gpiod_put(pins[--pins_owned]);
-    if (gpio_device) {
-        root_device_unregister(gpio_device);
-        gpio_device = NULL;
-    }
-    gpiod_remove_lookup_table(&gpio_lookup);
-}
-
-static int request_pins(void)
-{
-    int ret;
-    unsigned int i;
-
-    gpiod_add_lookup_table(&gpio_lookup);
-    gpio_device = root_device_register(gpio_lookup.dev_id);
-    if (IS_ERR(gpio_device)) {
-        ret = PTR_ERR(gpio_device);
-        gpio_device = NULL;
-        goto fail;
-    }
-    for (i = 0; i < ARRAY_SIZE(pins); i++) {
-        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_OUT_LOW);
-        if (IS_ERR(pins[i])) {
-            ret = PTR_ERR(pins[i]);
-            goto fail;
-        }
-        pins_owned++;
-        if (gpiod_cansleep(pins[i])) {
-            ret = -EOPNOTSUPP;
-            goto fail;
-        }
-    }
-    return 0;
-fail:
-    release_pins();
-    return ret;
-}
+static struct bcm2711_gpio gpio;
 
 static int major;
 
@@ -173,12 +123,12 @@ static void dot_shift_byte(uint8_t val)
     for (i=0; i<8; i++) {
 
         gp23val = (0x80 & (val << i)) >> 7;
-        gpiod_set_value(pins[0], gp23val);
+        bcm2711_gpio_write(&gpio, DS_PIN, gp23val);
         udelay(1);
 
-        gpiod_set_value(pins[1], 1);
+        bcm2711_gpio_write(&gpio, SH_PIN, 1);
         udelay(1);
-        gpiod_set_value(pins[1], 0);
+        bcm2711_gpio_write(&gpio, SH_PIN, 0);
     }
 }
 
@@ -197,9 +147,9 @@ static void dot_show_row(int r)
         dot_shift_byte(COL_BYTE(line[m]));
         dot_shift_byte(ROW_BYTE(r));
     }
-    gpiod_set_value(pins[2], 1);
+    bcm2711_gpio_write(&gpio, ST_PIN, 1);
     udelay(1);
-    gpiod_set_value(pins[2], 0);
+    bcm2711_gpio_write(&gpio, ST_PIN, 0);
 }
 
 static void dot_blank(void)
@@ -210,9 +160,9 @@ static void dot_blank(void)
         dot_shift_byte(0xFF);
         dot_shift_byte(0x00);
     }
-    gpiod_set_value(pins[2], 1);
+    bcm2711_gpio_write(&gpio, ST_PIN, 1);
     udelay(1);
-    gpiod_set_value(pins[2], 0);
+    bcm2711_gpio_write(&gpio, ST_PIN, 0);
 }
 
 static enum hrtimer_restart dot_tick(struct hrtimer *t)
@@ -251,10 +201,7 @@ static int __init dot_init(void)
     struct device *dev;
     int ret;
 
-    if (!of_machine_is_compatible("brcm,bcm2711"))
-        return -ENODEV;
-
-    ret = request_pins();
+    ret = bcm2711_gpio_setup(&gpio, BIT(DS_PIN) | BIT(SH_PIN) | BIT(ST_PIN), true);
     if (ret)
         return ret;
     dot_blank();
@@ -296,7 +243,7 @@ err_chrdev:
 err_timer:
     hrtimer_cancel(&dot_timer);
     dot_blank();
-    release_pins();
+    bcm2711_gpio_release(&gpio);
     return ret;
 }
 
@@ -311,7 +258,7 @@ static void __exit dot_exit(void)
 
     dot_blank();
 
-    release_pins();
+    bcm2711_gpio_release(&gpio);
 }
 
 module_init(dot_init);

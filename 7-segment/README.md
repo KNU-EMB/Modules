@@ -1,6 +1,6 @@
 # 7-Segment
 
-Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 7-Segment 드라이버입니다. 커널 GPIO descriptor API로 핀을 요청하고 제어합니다. 다른 드라이버가 점유한 핀은 적재에 실패하며, 초기화 실패·모듈 제거 시 확보한 핀을 해제합니다. BCM2711 GPIO 컨트롤러(`pinctrl-bcm2711`)를 사용하므로 Linux GPIO 전역 번호의 시작값에 의존하지 않습니다.
+Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 7-Segment 드라이버입니다. 공통 `common/bcm2711_gpio.h`에서 BCM2711 GPIO 레지스터를 직접 매핑합니다. 적재 전 핀 충돌 확인과 순차 적재는 [루트 README](../README.md#gpio-직접-제어)를 참고하세요.
 
 | 신호 | BCM GPIO | 물리 핀 |
 |---|---:|---:|
@@ -56,11 +56,11 @@ bash /home/pi/7-segment_check.sh
 ```
 
 `KDIR`은 대상 커널 빌드 디렉터리이며 기본값은 `/lib/modules/$(uname -r)/build`입니다. 크로스 빌드에서는 `KDIR`, `ARCH`, `CROSS_COMPILE`을 대상 Pi에 맞게 설정하세요. `SKIP_SCP=1`이면 빌드만 수행합니다.
-Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver`를 실행한 뒤 생성된 `7-segment.ko`를 `/home/pi/driver/`로 복사합니다.
+Pi에서 저장소를 직접 빌드하려면 모듈 디렉터리에서 `make -C driver KDIR="/lib/modules/$(uname -r)/build"`를 실행한 뒤 생성된 `7-segment.ko`를 `/home/pi/driver/`로 복사합니다.
 
 check 스크립트는 모듈 적재, `lsmod`, 장치 파일, 커널 로그 확인 후 직접 입출력을 수행합니다. 종료 시 모듈을 제거합니다. 이미 적재된 모듈은 자동으로 제거하지 않고 `insmod` 단계에서 중단합니다.
 
 세 표시기가 동시에 1층 → 2층 → 1층으로 바뀌는지 확인합니다. 종료 시 모듈을 제거하여 모두 끕니다.
 
 별도의 `test/` 폴더나 테스트 실행 파일은 사용하지 않습니다. 스크립트 성공만으로 실제 배선·점등·소리가 검증되지는 않으므로 회로를 연결해 확인하세요.
-GPIO 점유는 커널에서 관리합니다. 사용 중인 핀을 직접 MMIO로 변경하는 외부 프로그램은 함께 실행하지 마세요.
+드라이버가 GPIO를 커널에 예약하지 않습니다. 같은 핀을 쓰는 다른 장치나 프로그램과 함께 사용하지 마세요.

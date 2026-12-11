@@ -1,6 +1,3 @@
-#include <linux/gpio/consumer.h>
-#include <linux/gpio/machine.h>
-
 #include <linux/atomic.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -9,63 +6,14 @@
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 
-#include <linux/of.h>
 #include <linux/version.h>
+
+#include "../../common/bcm2711_gpio.h"
 
 #define DEVICE_NAME "buzzer"
 #define BUZZER_PIN 22
 
-static struct device *gpio_device;
-static struct gpio_desc *pins[1];
-static unsigned int pins_owned;
-static struct gpiod_lookup_table gpio_lookup = {
-    .dev_id = "elevator-buzzer",
-    .table = {
-        GPIO_LOOKUP_IDX("pinctrl-bcm2711", 22, "io", 0, GPIO_ACTIVE_HIGH),
-        { }
-    },
-};
-
-static void release_pins(void)
-{
-    while (pins_owned)
-        gpiod_put(pins[--pins_owned]);
-    if (gpio_device) {
-        root_device_unregister(gpio_device);
-        gpio_device = NULL;
-    }
-    gpiod_remove_lookup_table(&gpio_lookup);
-}
-
-static int request_pins(void)
-{
-    int ret;
-    unsigned int i;
-
-    gpiod_add_lookup_table(&gpio_lookup);
-    gpio_device = root_device_register(gpio_lookup.dev_id);
-    if (IS_ERR(gpio_device)) {
-        ret = PTR_ERR(gpio_device);
-        gpio_device = NULL;
-        goto fail;
-    }
-    for (i = 0; i < ARRAY_SIZE(pins); i++) {
-        pins[i] = gpiod_get_index(gpio_device, "io", i, GPIOD_OUT_LOW);
-        if (IS_ERR(pins[i])) {
-            ret = PTR_ERR(pins[i]);
-            goto fail;
-        }
-        pins_owned++;
-        if (gpiod_cansleep(pins[i])) {
-            ret = -EOPNOTSUPP;
-            goto fail;
-        }
-    }
-    return 0;
-fail:
-    release_pins();
-    return ret;
-}
+static struct bcm2711_gpio gpio;
 
 static int major;
 static struct class *cls;
@@ -85,7 +33,7 @@ static int buzzer_open(struct inode *inode,
 static int buzzer_release(struct inode *inode,
                           struct file *file)
 {
-    gpiod_set_value(pins[0], 0);
+    bcm2711_gpio_write(&gpio, BUZZER_PIN, 0);
 
     atomic_set(&already_open, 0);
 
@@ -107,11 +55,11 @@ static ssize_t buzzer_write(struct file *file,
 
     if(value == 1){
 
-        gpiod_set_value(pins[0], 1);
+        bcm2711_gpio_write(&gpio, BUZZER_PIN, 1);
     }
     else if(value == 0){
 
-        gpiod_set_value(pins[0], 0);
+        bcm2711_gpio_write(&gpio, BUZZER_PIN, 0);
     }
     else{
         return -EINVAL;
@@ -131,11 +79,7 @@ static int __init buzzer_init(void)
 {
     int ret;
 
-    if (!of_machine_is_compatible("brcm,bcm2711"))
-        return -ENODEV;
-
-
-    ret = request_pins();
+    ret = bcm2711_gpio_setup(&gpio, BIT(BUZZER_PIN), true);
     if (ret)
         return ret;
 
@@ -178,20 +122,20 @@ err_chrdev:
     unregister_chrdev(major, DEVICE_NAME);
 
 err_map:
-    release_pins();
+    bcm2711_gpio_release(&gpio);
 
     return ret;
 }
 
 static void __exit buzzer_exit(void)
 {
-    gpiod_set_value(pins[0], 0);
+    bcm2711_gpio_write(&gpio, BUZZER_PIN, 0);
 
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
     unregister_chrdev(major, DEVICE_NAME);
 
-    release_pins();
+    bcm2711_gpio_release(&gpio);
 
     pr_info("Buzzer Driver Removed\n");
 }
