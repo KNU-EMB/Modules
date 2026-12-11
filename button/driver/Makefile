@@ -1,10 +1,11 @@
+CC = $(CROSS_COMPILE)gcc
+LD = $(CROSS_COMPILE)ld
+KDIR = /home/sysop/linux/
+PWD = $(CURDIR)
+
 obj-m += button.o
 
-KDIR ?= /lib/modules/$(shell uname -r)/build
-
-.PHONY: all clean
 all:
-	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" modules
-
+	make -C $(KDIR) M=$(PWD) modules
 clean:
-	$(MAKE) -C "$(KDIR)" M="$(CURDIR)" clean
+	make -C $(KDIR) M=$(PWD) clean
