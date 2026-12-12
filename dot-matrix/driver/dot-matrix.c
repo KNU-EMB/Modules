@@ -6,9 +6,12 @@
 #include <linux/fs.h>
 #include <linux/hrtimer.h>
 #include <linux/init.h>
+#include <linux/io.h>
+#include <linux/ioctl.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
+#include <linux/of_address.h>
 #include <linux/printk.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -16,19 +19,7 @@
 #include <linux/uaccess.h>
 #include <linux/version.h>
 
-#include <asm/uaccess.h>
-
-#include <linux/ioctl.h>
-
-#include "../../common/bcm2711_gpio.h"
-
-#define DOT_MATRIX_DEV    "/dev/dot-matrix"
-#define DOT_MATRIX_ROWS   8
-#define DOT_MATRIX_MAX    3
-#define DOT_MATRIX_MAGIC  0xBD
-#define DOT_MATRIX_CLEAR  _IO(DOT_MATRIX_MAGIC, 0)
-#define DOT_MATRIX_FILL   _IO(DOT_MATRIX_MAGIC, 1)
-
+/*  Prototypes - this would normally go in a .h file */
 static void dot_blank(void);
 static int dot_open(struct inode *, struct file *);
 static int dot_release(struct inode *, struct file *);
@@ -37,22 +28,36 @@ static long dot_ioctl(struct file *filp, unsigned int, unsigned long);
 
 #define SUCCESS      0
 #define DEVICE_NAME  "dot-matrix"
-#define DS_PIN 23
-#define SH_PIN 24
-#define ST_PIN 25
 
 enum {
     CDEV_NOT_USED = 0,
     CDEV_EXCLUSIVE_OPEN = 1,
 };
 
+/* Is device open? Used to prevent multiple access to device */
 static atomic_t already_open = ATOMIC_INIT(CDEV_NOT_USED);
 
-static struct bcm2711_gpio gpio;
-
+/* major number assigned to our device driver */
 static int major;
 
 static struct class *cls;
+
+/* Covers GPIO pin 23,24,25 */
+static void __iomem *gpio_base;
+static void __iomem *gpfsel2;
+static void __iomem *gpset0;
+static void __iomem *gpclr0;
+
+#define GPIO_SIZE     0x2c
+#define DOT_PINS      ((1U << 23) | (1U << 24) | (1U << 25))
+#define FSEL_MASK     ((7U << 9) | (7U << 12) | (7U << 15))
+#define FSEL_OUTPUT   ((1U << 9) | (1U << 12) | (1U << 15))
+
+#define DOT_MATRIX_ROWS   8
+#define DOT_MATRIX_MAX    3
+#define DOT_MATRIX_MAGIC  0xBD
+#define DOT_MATRIX_CLEAR  _IO(DOT_MATRIX_MAGIC, 0)
+#define DOT_MATRIX_FILL   _IO(DOT_MATRIX_MAGIC, 1)
 
 #define ROW_PERIOD_NS  (1000 * 1000)
 #define ROW_BYTE(r)    ((uint8_t)(1 << (r)))
@@ -81,12 +86,13 @@ static int dot_open(struct inode *inode, struct file *file)
 
 static int dot_release(struct inode *inode, struct file *file)
 {
-
     hrtimer_cancel(&dot_timer);
     memset(fb, 0, sizeof(fb));
     dot_blank();
     cur_row = 0;
     hrtimer_start(&dot_timer, ns_to_ktime(ROW_PERIOD_NS), HRTIMER_MODE_REL);
+
+    /* We're now ready for our next caller */
     atomic_set(&already_open, CDEV_NOT_USED);
 
     return SUCCESS;
@@ -121,14 +127,17 @@ static void dot_shift_byte(uint8_t val)
     uint8_t gp23val;
 
     for (i=0; i<8; i++) {
-
+        // set DS to HIGH/LOW
         gp23val = (0x80 & (val << i)) >> 7;
-        bcm2711_gpio_write(&gpio, DS_PIN, gp23val);
+        if (gp23val)
+            writel(1U << 23, gpset0);
+        else
+            writel(1U << 23, gpclr0);
         udelay(1);
 
-        bcm2711_gpio_write(&gpio, SH_PIN, 1);
+        writel(1U << 24, gpset0); // set SH_CP to HIGH
         udelay(1);
-        bcm2711_gpio_write(&gpio, SH_PIN, 0);
+        writel(1U << 24, gpclr0); // set SH_CP to LOW
     }
 }
 
@@ -147,9 +156,9 @@ static void dot_show_row(int r)
         dot_shift_byte(COL_BYTE(line[m]));
         dot_shift_byte(ROW_BYTE(r));
     }
-    bcm2711_gpio_write(&gpio, ST_PIN, 1);
+    writel(1U << 25, gpset0); // set ST_CP to HIGH
     udelay(1);
-    bcm2711_gpio_write(&gpio, ST_PIN, 0);
+    writel(1U << 25, gpclr0); // set ST_CP to LOW
 }
 
 static void dot_blank(void)
@@ -160,9 +169,9 @@ static void dot_blank(void)
         dot_shift_byte(0xFF);
         dot_shift_byte(0x00);
     }
-    bcm2711_gpio_write(&gpio, ST_PIN, 1);
+    writel(1U << 25, gpset0); // set ST_CP to HIGH
     udelay(1);
-    bcm2711_gpio_write(&gpio, ST_PIN, 0);
+    writel(1U << 25, gpclr0); // set ST_CP to LOW
 }
 
 static enum hrtimer_restart dot_tick(struct hrtimer *t)
@@ -175,7 +184,7 @@ static enum hrtimer_restart dot_tick(struct hrtimer *t)
 }
 
 static long dot_ioctl(struct file *filp, unsigned int cmd,
-                         unsigned long data)
+                      unsigned long data)
 {
     unsigned long flags;
 
@@ -196,14 +205,51 @@ static long dot_ioctl(struct file *filp, unsigned int cmd,
     return SUCCESS;
 }
 
+static void dot_gpio_release(void)
+{
+    writel(DOT_PINS, gpclr0);
+    writel(readl(gpfsel2) & ~FSEL_MASK, gpfsel2);
+    iounmap(gpio_base);
+}
+
 static int __init dot_init(void)
 {
+    struct device_node *node;
+    struct resource res;
     struct device *dev;
+    uint32_t fsel;
     int ret;
 
-    ret = bcm2711_gpio_setup(&gpio, BIT(DS_PIN) | BIT(SH_PIN) | BIT(ST_PIN), true);
+    /* gpio code */
+    if (!of_machine_is_compatible("brcm,bcm2711"))
+        return -ENODEV;
+    node = of_find_compatible_node(NULL, NULL, "brcm,bcm2711-gpio");
+    if (!node)
+        return -ENODEV;
+    ret = of_device_is_available(node) ? of_address_to_resource(node, 0, &res) : -ENODEV;
+    of_node_put(node);
     if (ret)
         return ret;
+    if (resource_size(&res) < GPIO_SIZE)
+        return -EINVAL;
+
+    gpio_base = ioremap(res.start, GPIO_SIZE);
+    if (!gpio_base)
+        return -ENOMEM;
+    gpfsel2 = gpio_base + 0x08;
+    gpset0  = gpio_base + 0x1C;
+    gpclr0  = gpio_base + 0x28;
+
+    fsel = readl(gpfsel2);
+    if (fsel & FSEL_MASK) {
+        iounmap(gpio_base);
+        return -EBUSY;
+    }
+
+    /* reset output status */
+    writel(DOT_PINS, gpclr0);
+    /* FSEL23,24,25 set to OUTPUT */
+    writel(fsel | FSEL_OUTPUT, gpfsel2);
     dot_blank();
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
@@ -214,6 +260,7 @@ static int __init dot_init(void)
 #endif
     hrtimer_start(&dot_timer, ns_to_ktime(ROW_PERIOD_NS), HRTIMER_MODE_REL);
 
+    /* device file creation code (template) */
     major = register_chrdev(0, DEVICE_NAME, &chardev_fops);
     if (major < 0) {
         ret = major;
@@ -243,7 +290,7 @@ err_chrdev:
 err_timer:
     hrtimer_cancel(&dot_timer);
     dot_blank();
-    bcm2711_gpio_release(&gpio);
+    dot_gpio_release();
     return ret;
 }
 
@@ -251,14 +298,14 @@ static void __exit dot_exit(void)
 {
     hrtimer_cancel(&dot_timer);
 
+    /* Unregister the device */
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
 
     unregister_chrdev(major, DEVICE_NAME);
 
     dot_blank();
-
-    bcm2711_gpio_release(&gpio);
+    dot_gpio_release();
 }
 
 module_init(dot_init);

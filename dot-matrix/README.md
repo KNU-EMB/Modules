@@ -1,6 +1,6 @@
 # Dot-Matrix
 
-Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 Dot-Matrix 드라이버입니다. 공통 `common/bcm2711_gpio.h`에서 BCM2711 GPIO 레지스터를 직접 매핑합니다. 적재 전 핀 충돌 확인과 순차 적재는 [루트 README](../README.md#gpio-직접-제어)를 참고하세요.
+Raspberry Pi 4B(BCM2711)용 2층 엘리베이터 Dot-Matrix 드라이버입니다. 10주차 `7segment.c`의 문자 장치 구조와 시프트 방식을 바탕으로, `dot-matrix.c` 안에서 GPIO 레지스터를 직접 제어합니다. Pi 4B의 GPIO 시작 주소는 Device Tree에서 확인하고 `ioremap()`으로 한 번 매핑합니다. `gpfsel2`(+0x08)는 GPIO 23~25의 출력 설정, `gpset0`(+0x1C)과 `gpclr0`(+0x28)은 HIGH와 LOW 출력에 사용합니다. 적재 전 핀 충돌 확인과 순차 적재는 [루트 README](../README.md#gpio-직접-제어)를 참고하세요.
 
 | 신호 | BCM GPIO | 물리 핀 |
 |---|---:|---:|
